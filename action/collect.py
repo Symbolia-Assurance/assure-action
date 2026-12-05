@@ -103,8 +103,10 @@ def _psql_shim(argv):
     return 127
 
 
-if __name__ == '__main__' and sys.argv[1:2] == ['--psql-shim']:
-    sys.exit(_psql_shim(sys.argv[2:]))
+if __name__ == '__main__':
+    if sys.argv[1:2] == ['--psql-shim']:
+        sys.exit(_psql_shim(sys.argv[2:]))
+    sys.exit(0)
 
 import hashlib  # noqa: E402
 import json  # noqa: E402
@@ -117,10 +119,6 @@ import subprocess  # noqa: E402
 from dataclasses import dataclass, field  # noqa: E402
 from pathlib import Path  # noqa: E402
 from urllib.parse import unquote  # noqa: E402
-
-_ROOT = Path(__file__).resolve().parents[1]
-if str(_ROOT) not in sys.path:
-    sys.path.insert(0, str(_ROOT))
 
 from action import withhold  # noqa: E402
 from serve import FLAGS  # noqa: E402

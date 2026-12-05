@@ -54,9 +54,7 @@ Rules:
 - `report(check_id)` (serve-014) asks for a verdict's claim-tree report: `POST /v1/checks/{id}/report` with an empty
   body, then `GET` the same route while 202, with the same backoff and `total_wait_s` bound (past it, `api_error`); a
   typed refusal carries `detail.answered = 'report'`. The answer must be a report record (`assure.serve.report/v1`,
-  status written or withheld), else `api_error`. serve-015: `allow_overage=True` sends the body
-  `{"allow_overage":true}` (the operator pays overage beyond the monthly allowance); false sends the empty body as
-  before. `allowance_exhausted` is never retried.
+  status written or withheld), else `api_error`. `allowance_exhausted` is never retried.
 Every failure is a typed Refusal; nothing here returns a pass that did not come from the server.
 
 `allow_list(listing, profile_id)` builds a profile's allow-list from `GET /v1/profiles`: exact paths and full-match
@@ -82,7 +80,7 @@ import urllib.request
 from dataclasses import dataclass, field
 
 from serve import bundle, is_development
-from serve.outcomes import OUTCOMES, UPGRADE_URL, Refusal
+from serve.outcomes import EARLIER_API, OUTCOMES, UNBOUND, UPGRADE_URL, Refusal
 from serve.secrets import KEY_RE
 
 VERDICT_SCHEMA = 'assure.serve.verdict/v1'
@@ -95,7 +93,7 @@ FEEDBACK_RESPONSE_BYTES = 65536
 FEEDBACK_LIMITS = bundle.Limits(body_bytes=FEEDBACK_BODY_BYTES, json_depth=32)
 FEEDBACK_RESPONSE_LIMITS = bundle.Limits(body_bytes=FEEDBACK_RESPONSE_BYTES, json_depth=32)
 FEEDBACK_ID_RE = re.compile(r'fb-([0-9]{8})-[0-9a-f]{16}')
-DEFAULT_URL = 'https://api.symbolia.ai'
+DEFAULT_URL = 'https://api.openpremise.com'
 LOOPBACK = frozenset({'127.0.0.1', '::1', 'localhost'})
 # issue #2592 (REG-048): at least serve/worker.py MAX_RESULT_BYTES (serve/store.py MAX_VERDICT_BYTES), the largest stored
 # result; issue #2595 (REG-051): the API serves a stored verdict with more on it (the replay marker, a fail-on
@@ -558,7 +556,9 @@ class Client:
         sent = {'raw/repository/' + n: d for n, d in files.items()}
         if library_versions is not None:
             sent['raw/LIBRARY-VERSIONS.json'] = library_versions
-        body = bundle.request_body('python-auth-declared-model', sent)
+        profile = {'typescript/express': 'typescript-express-declared-model',
+                   'typescript/nextjs': 'typescript-nextjs-declared-model'}.get(stack, 'python-auth-declared-model')
+        body = bundle.request_body(profile, sent)
         if stack is not None:   # issue #7595: a stack the caller names is sent, python/flask included
             body = json.dumps(dict(json.loads(body), stack=stack), separators=(',', ':')).encode('ascii')
         stack = stack or 'python/flask'
@@ -573,7 +573,7 @@ class Client:
     def submit(self, profile_id, files, fail_on=None, *, body=None, allow_partial=False, scope=None,
                scope_binding=None, accepted_scope_ref=None, limits=None, requirements=None, repository=None,
                commit=None, provenance=None, compile_requirements=None, requirement_goals=None,
-               key_from_bundle=False, release_tag=None):
+               key_from_bundle=False, release_tag=None, idempotency_namespace=None):
         """Send one check and return the final verdict envelope (a dict with schema assure.serve.verdict/v1). Every
         other end is a Refusal. `body` is the encoded upload when the caller has already built it; otherwise it is
         built here under `limits` (default the serving limits) with the scope fields and the serve-019 requirements
@@ -610,6 +610,11 @@ class Client:
                              release_tag=release_tag)
         else:
             idem = secrets.token_hex(16)
+        if idempotency_namespace is not None:
+            if not key_from_bundle or not isinstance(idempotency_namespace, str) or not re.fullmatch(
+                    r'[a-f0-9]{64}', idempotency_namespace):
+                raise ValueError('a revision-bound check requires a digest namespace and a bundle-derived key')
+            idem = hashlib.sha256((idempotency_namespace + idem).encode('ascii')).hexdigest()[:32]
         self.precheck(body)                          # #4907: the size first; nothing of the upload on a refusal
         self._unavailable_waited = 0                 # REG-045..059: one budget of unavailability waits for this check
         status, doc = self._call('POST', path, body, {'Idempotency-Key': idem}, route='check')
@@ -723,12 +728,16 @@ class Client:
         return doc
 
     def report(self, check_id, *, allow_overage=False):
-        """serve-014: the claim-tree report record of one verdict (module docstring). Every other end is a Refusal."""
+        """Request the claim-tree report of one verdict. serve-015: the body `{"allow_overage":true}` only when the
+        caller explicitly chose it (the Action's `allow-overage` input); no body otherwise."""
+        body = b'{"allow_overage":true}' if allow_overage is True else b''
+        return self._request_report(check_id, body)
+
+    def _request_report(self, check_id, body):
         if not isinstance(check_id, str) or not CHECK_ID_RE.fullmatch(check_id):
             raise Refusal('bad_input', 'a report needs the check id of a verdict')
         started = self.clock()
         path = '/v1/checks/%s/report' % check_id
-        body = b'{"allow_overage":true}' if allow_overage is True else b''     # serve-015
         status, doc = self._call('POST', path, body, route='report')
         polls = 0
         while status == 202:
@@ -879,7 +888,30 @@ def allow_list(listing, profile_id):
             raise _bad_listing('profile %s has no inputs {required, optional}' % profile_id)
         return AllowList(profile_id, tuple(_rule(r, True) for r in inputs['required']),
                          tuple(_rule(r, False) for r in inputs['optional']), limits, _scope(row.get('scope')))
+    refused = _refused_profile(listing, profile_id)
+    if refused is not None:
+        raise refused
     raise Refusal('unknown_profile', 'the API serves no profile %s' % profile_id)
+
+
+def _refused_profile(listing, profile_id):
+    """NO-OFF-ARM-1: the API's typed refusal of a profile it names and does not read (`GET /v1/profiles`
+    `refused_profiles`), raised before anything is collected; None when the listing names no such row. Only an outcome
+    this client knows (serve/outcomes.py UNBOUND) is taken, with the row's rule when that outcome has it, its action,
+    and `earlier_api` only when the listing's equals this client's EARLIER_API (the address its sentence names)."""
+    rows = listing.get('refused_profiles')
+    for row in rows if isinstance(rows, list) else ():
+        if not isinstance(row, dict) or row.get('id') != profile_id or row.get('outcome') not in UNBOUND:
+            continue
+        rules = UNBOUND[row['outcome']]['rules']
+        rule = row['rule'] if row.get('rule') in rules else 'profile'
+        detail = {'rule': rule, 'profile': profile_id}
+        if row.get('earlier_api') == EARLIER_API:       # the sentence names this client's constant; never another
+            detail['earlier_api'] = EARLIER_API
+        refused = Refusal(row['outcome'], UNBOUND[row['outcome']]['rules'][rule]['action'], **detail)
+        refused.checker_started = False
+        return refused
+    return None
 
 
 def _retry_after(text):

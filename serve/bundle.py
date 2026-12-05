@@ -44,7 +44,8 @@ import unicodedata
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from .outcomes import REQUIREMENTS_LABEL, Refusal, file_pointer, json_pointer, malformation
+from .outcomes import (RETIRED_PLAN_NAMES, REQUIREMENTS_LABEL, Refusal, file_pointer, json_pointer, malformation,
+                       pro_credit_on_sale)
 
 MAX_NAME = 200
 # Files the frozen collector writes beside raw/ (its own layout) that the checker contract names under raw/.
@@ -123,10 +124,16 @@ def rule_cap(rule, limits):
 # stays the wire ceiling every request meets first. An unknown tier reads as free.
 MIB = 2 ** 20
 PLAN_INPUT_BYTES = {'free': 6 * MIB, 'usd_20': 24 * MIB, 'usd_200': 64 * MIB, 'usage': 64 * MIB, 'enterprise': 64 * MIB,
-                    'internal': 64 * MIB}
-PLAN_NAMES = {'free': 'Free', 'usd_20': 'Premium', 'usd_200': 'Pro', 'usage': 'usage', 'enterprise': 'Enterprise',
-              'internal': 'internal'}
-PLAN_NEXT = {'free': 'usd_20', 'usd_20': 'usd_200'}
+                    'internal': 64 * MIB, 'pro': 64 * MIB}     # PRO-TIER-1: Pro as the pages promise it (DATA.md)
+PLAN_NAMES = {'free': 'Free', 'usd_200': 'paid', 'enterprise': 'Enterprise', 'internal': 'internal', 'pro': 'Pro',
+              **RETIRED_PLAN_NAMES}
+# BILL-STRINGS-1 (option A): the step past a plan's input limit names Pro only while Pro is on sale (serve.outcomes
+# PRO_CREDIT_ON_SALE, read at each call by `plan_next`, as every other surface reads it); while it is off, and for every
+# other plan below PLAN_TOP, the step names Enterprise. No retired monthly row is ever the next step. This module's
+# import set is pinned for the Action bundle (tests/serving/test_action_build_dist.py), so the switch is read through
+# a function of .outcomes, never through a new import.
+PLAN_NEXT_ON_SALE = {'free': 'pro', 'usd_20': 'pro'}      # PRO-TIER-1: prepaid Pro (its sentence reads as before)
+PLAN_TOP = frozenset({'enterprise', 'internal'})
 APP_ROOTS_STEP = "set app_roots in %s to send only your app's files"     # the caller names the declaration file
 
 
@@ -135,16 +142,21 @@ def plan_input_bytes(tier):
     return PLAN_INPUT_BYTES.get(tier, PLAN_INPUT_BYTES['free'])
 
 
+def plan_next(tier):
+    """The plan on sale that reads more than `tier`, or None."""
+    return PLAN_NEXT_ON_SALE.get(tier) if pro_credit_on_sale() else None
+
+
 def plan_sentence(tier, declaration):
     """The plan, its limit and the next step: app_roots in `declaration` (the checkout path of the declaration file),
     then the plan that reads more (Enterprise past Pro)."""
     tier = tier if tier in PLAN_INPUT_BYTES else 'free'
     s = 'your %s plan reads up to %d MiB: %s' % (PLAN_NAMES[tier], plan_input_bytes(tier) // MIB,
                                                  APP_ROOTS_STEP % declaration)
-    nxt = PLAN_NEXT.get(tier)
+    nxt = plan_next(tier)
     if nxt is not None:
         return s + ', or %s reads up to %d MiB' % (PLAN_NAMES[nxt], plan_input_bytes(nxt) // MIB)
-    if tier in ('usd_200', 'usage'):
+    if tier not in PLAN_TOP:
         return s + ', or, beyond %d MiB, talk to us about Enterprise' % (plan_input_bytes(tier) // MIB)
     return s
 

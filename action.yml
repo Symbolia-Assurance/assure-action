@@ -18,13 +18,21 @@ inputs:
   api-url:
     description: The Assure API base URL (https only).
     required: false
-    default: https://api.symbolia.ai
+    default: https://api.openpremise.com
   profile:
-    description: The checker profile to run.
+    description: "The checker profile to run. When omitted and the job has neither a connection nor artefacts, Assure can recognize Express from the checkout. It defaults to postgresql-observed-baseline otherwise. Select typescript-express-declared-model to check Express explicitly."
     required: false
-    default: postgresql-observed-baseline
+    default: ''
+  send-pqc-files:
+    description: "Set true with profile pqc-all-boundaries to submit the root REQUIREMENTS.md and screened tracked cryptographic files and dependency manifests for a PQC check."
+    required: false
+    default: 'false'
+  pqc-floor:
+    description: "The PQC assurance floor. General lists open premises. Enterprise and proved-only require those premises to be closed."
+    required: false
+    default: general
   artefacts:
-    description: "A directory of collected files (holding raw/, or raw/ itself). Set this or connection, never both. For http-observed-baseline with scope-binding empty, the directory holding your endpoint manifest (manifest.json and the response heads it names); the Action binds and collects it. For python-auth-declared-model leave both empty: the Action reads the checked-out repository (its Python files and requirements.md, and its dependency files in the runner, of which it sends the Flask-Login, Flask-HTTPAuth, Flask-JWT-Extended, flask-apispec, Flask-RESTful and Flask-User versions they pin, and the Flask-PageDown and Flask-SQLAlchemy versions only when they pin exactly a version Assure reads (Flask-PageDown 0.2.2, Flask-SQLAlchemy 2.2), as raw/LIBRARY-VERSIONS.json (for a go/gin declaration it reads the tracked go.mod and go.sum files in the runner and sends only the golang.org/x/oauth2 version go.mod requires and the h1 digest the go.sum beside it records for that version, each with where it read it, or unread with the reason when a replace names the module, go.mod requires a version Assure does not read, go.mod files require different versions or go.sum files record different digests) and, for a Django or FastAPI declaration, the requirements files its lock_locator entries name and, only where the check needs one, a lock file they name; see send-lock-files) and the declaration at .assure/declaration.json, and when there is none it drafts one and opens one pull request of its own proposing it (it never commits to your branches; the workflow needs contents: write and pull-requests: write)."
+    description: "A directory of collected files (holding raw/, or raw/ itself). Set this or connection, never both. For http-observed-baseline with scope-binding empty, the directory holding your endpoint manifest (manifest.json and the response heads it names); the Action binds and collects it. For python-auth-declared-model leave both empty: the Action reads the checked-out repository (its Python files and requirements.md, and its dependency files in the runner, of which it sends the Flask-Login, Flask-HTTPAuth, Flask-JWT-Extended, flask-apispec, Flask-RESTful and Flask-User versions they pin, and the Flask-PageDown and Flask-SQLAlchemy versions only when they pin exactly a version Assure reads (Flask-PageDown 0.2.2, Flask-SQLAlchemy 2.2), as raw/LIBRARY-VERSIONS.json (for a go/gin declaration it reads the tracked go.mod and go.sum files in the runner and sends only the golang.org/x/oauth2 version go.mod requires and the h1 digest the go.sum beside it records for that version, each with where it read it, or unread with the reason when a replace names the module, go.mod requires a version Assure does not read, go.mod files require different versions or go.sum files record different digests) and, for a Django or FastAPI declaration, the requirements files its lock_locator entries name and, only where the check needs one, a lock file they name; see send-lock-files, plus tracked Python interpreter-release files (.python-version, runtime.txt, .tool-versions, Pipfile, pyproject.toml, setup.cfg, setup.py at the top and app_roots, and Dockerfile, Dockerfile.* / *.Dockerfile, Containerfile at any depth). Uploads accept paths with 1 to 11 components of ASCII letters, digits, dots, underscores and hyphens, outside __pycache__, within the file and request budget. The runner refreshes raw/LOOKED.json for a drafted declaration and omits records above 65536 bytes or the remaining budget.) and the declaration at .assure/declaration.json, and when there is none it drafts one and opens one pull request of its own proposing it (it never commits to your branches; the workflow needs contents: write and pull-requests: write)."
     required: false
     default: ''
   connection:
@@ -80,7 +88,7 @@ inputs:
     required: false
     default: ''
   allow-overage:
-    description: "With the report on, true lets a report beyond your account's monthly allowance run, within its overage budget (overage is off until a budget is set), and its overage is charged at cost x 1.2. False (the default) refuses such a report (allowance_exhausted) unless your account's top-up covers it; nothing runs and nothing is charged."
+    description: "With the report on, true lets a forwarded report draw past base credit within your account's configured spending budget (charged at token cost plus a 20% margin). False (the default) refuses such a report (allowance_exhausted) unless prepaid credit covers it; nothing runs and nothing is charged. Input name retained for workflow compatibility."
     required: false
     default: 'false'
   feedback:
@@ -117,7 +125,7 @@ outputs:
     description: "PostgreSQL observed catalog starter declaration; review the row-specific intent fields before committing. Empty when no starter was written."
     value: ${{ steps.assure.outputs.declaration-starter }}
   verdict-path:
-    description: The path of the verdict file (or of the failure file).
+    description: The path of the verdict file (or of the failure file). The Action keeps it as the assure-check-verdict run artifact.
     value: ${{ steps.assure.outputs.verdict-path }}
   outcome:
     description: verdict, no_verdict, feedback (mode feedback, every note confirmed), or the typed failure outcome.
@@ -191,6 +199,8 @@ runs:
         INPUT_API_KEY: ${{ inputs.api-key }}
         INPUT_API_URL: ${{ inputs.api-url }}
         INPUT_PROFILE: ${{ inputs.profile }}
+        INPUT_SEND_PQC_FILES: ${{ inputs.send-pqc-files }}
+        INPUT_PQC_FLOOR: ${{ inputs.pqc-floor }}
         INPUT_ARTEFACTS: ${{ inputs.artefacts }}
         INPUT_CONNECTION: ${{ inputs.connection }}
         INPUT_DECLARATION: ${{ inputs.declaration }}
@@ -233,5 +243,17 @@ runs:
       with:
         name: assure-postgresql-declaration
         path: ${{ steps.assure.outputs.declaration-starter }}
+        overwrite: true
+        if-no-files-found: warn
+    - name: Keep the verdict
+      # BURDEN-CUTS-D-1: the verdict (or failure) file is kept by the Action itself. Its name is not assure-verdict,
+      # the name the customer pages and the setup workflow give a hand-written upload, so a job that still uploads it
+      # by hand gets two artifacts and never a name conflict.
+      if: ${{ always() && steps.assure.outputs.verdict-path != '' }}
+      continue-on-error: true
+      uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+      with:
+        name: assure-check-verdict
+        path: ${{ steps.assure.outputs.verdict-path }}
         overwrite: true
         if-no-files-found: warn

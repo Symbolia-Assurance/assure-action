@@ -54,6 +54,77 @@ STEPS = {
 }
 
 
+# OBSERVED-PG-ROAD-2: on the new core's road PRIV-1 is decided by the observed check's own raw/declaration.json alone
+# (serve/kernel_answer_observed.py hands it; OpenPremise po/priv_read.rs reads its privilege_queries). The declared check
+# has no PRIV-1 rule there (pg-declared CLAIMS-TABLE.json: answer_rule null) and requirements.md reaches no rule of this
+# profile there, so the step names the one file and member that changes the answer. The Action's connection run puts no
+# declaration in the observed collection (action/entry.py: `observe`, no `declare`); an artefacts directory carries
+# raw/declaration.json as written.
+CORE_ROW = 'PRIV-1'
+SENT_PATH = 'raw/declaration.json'
+# The meaning reader's sentences (entry-2's 135311): each says the file's form exactly as the core reads it (valid JSON,
+# 1 to 32 objects with the keys role, object, privilege), so that nobody has to guess a key's name.
+# OBSERVED-PG-ROAD-2 mend 4 part 2: every step this module serves as a row's needs fits the strict preset's notice,
+# which prints it after its row's own prefix within render.CAP (here 246 characters; test_observed_pg_road_2_mend_4b g1).
+CORE_STEP = ('add privilege_queries to raw/declaration.json: valid JSON, 1 to 32 {"role", "object", "privilege"} objects '
+             '(role, table/view, SELECT/INSERT/UPDATE/DELETE). Connection runs send none: collect to a folder, set '
+             'artefacts to it (QUICKSTART-ACTION.md)')
+# OBSERVED-PG-ROAD-2 mend 4: the pinned core binds a row's object by the table's or view's name alone, never with its
+# schema, and only where exactly one table-like relation of the catalog has that name (OpenPremise c526c77e
+# kernel/src/po/priv_read.rs `named`, `bind`: `object_not_a_relation`, `object_name_shared`); a customer writes
+# schema.table by habit, and the catalog shows a schema beside each name, so the step says both. Its claim names no
+# failed condition (pg-observed CLAIMS-TABLE.json carries no answer items), so the sentence is fixed. At most 246
+# characters: the strict preset's notice (render.not_established_annotation) prints it after a 54-character prefix,
+# the whole within render.CAP.
+CORE_SENT_STEP = ('correct privilege_queries in the raw/declaration.json you sent: valid JSON, 1 to 32 {"role", '
+                  '"object", "privilege"} objects: a catalog role, a table or view name without its schema (one no '
+                  'other schema uses), and SELECT, INSERT, UPDATE or DELETE')
+# NEXT-STEP-MENDS-1: on the same road every other row that reads needs_intent is decided by no statement of intent the
+# customer can send this check at this release: no road hands the core requirements.md (kernel_start.start takes none),
+# and of raw/declaration.json, the one declaration this road hands it, the pinned core reads privilege_queries alone
+# (OpenPremise kernel/src/po/priv_read.rs, the one read of the handed declaration; pg-observed RULES.json: su4 reads
+# po.membership_row alone). So its step says that (NO_STATED_INTENT) and, where another check reads a statement of
+# intent for the same rule, names that check, its row, the members it reads and the file (READ_ELSEWHERE).
+NO_STATED_INTENT = 'this check reads no statement of intent for it at this release'
+READ_ELSEWHERE = {
+    # OpenPremise pg-declared superuser-2-4 RULES.json su4 and su4o over pd.su_case (kernel/src/pd/su_case.rs): SU-4
+    # holds for a member `permitted` lists under the predefined role, fails for one it leaves out, and reads not
+    # evaluated while `database_owner` names no role of the snapshot; the Action runs that check beside this one on the
+    # file committed at DECLARATION_PATH (its "Declared reading").
+    # Mend 4 part 2: with NO_STATED_INTENT before it, within the strict notice's room for SU-4-OB (245 characters)
+    'SU-4-OB': ('postgresql-declared-model reads one as SU-4: database_owner, permitted ({"pg_monitor": ["metrics"]}) '
+                'in raw/declaration.json; with the Action, %s' % DECLARATION_PATH),
+}
+# The not-established group line and `undecided_by_cause` action where the needs_intent rows' steps differ on this road
+# (render.CLASS_ACTIONS['needs_intent'] names requirements.md, which no road hands the core).
+GROUP_STEP = 'each row names its own step'
+
+
+def declaration_sent(files):
+    """OBSERVED-PG-ROAD-2: True where the upload's file list (the envelope's `input.files`) names raw/declaration.json."""
+    return any(isinstance(f, dict) and f.get('path') == SENT_PATH for f in files or ())
+
+
+def core_step(ob_id, sent):
+    """OBSERVED-PG-ROAD-2: the next step for `ob_id` reading needs_intent on the new core's observed road (the caller
+    has read the road; off it the earlier road's step, `step`, stands): CORE_SENT_STEP where the upload carried
+    raw/declaration.json (`sent`), else CORE_STEP. NEXT-STEP-MENDS-1: for every other row, NO_STATED_INTENT, then the
+    check that reads its intent where READ_ELSEWHERE names one."""
+    if ob_id == CORE_ROW:
+        return CORE_SENT_STEP if sent else CORE_STEP
+    elsewhere = READ_ELSEWHERE.get(ob_id)
+    return NO_STATED_INTENT + ('. ' + elsewhere if elsewhere else '')
+
+
+def declared_model_lines(verdict):
+    """NEXT-STEP-MENDS-1: True where COMMITTED_LINE and STARTER_LINE may be printed under this verdict's rows: they
+    say a field of the file at DECLARATION_PATH decides the rows named above. On the new core's road no row of this
+    check is read from that file (the road hands the core raw/declaration.json from the upload alone; the committed file
+    reaches only the declared check), so never there; on the earlier road as before."""
+    from .render import _kernel_road
+    return not _kernel_road(verdict)
+
+
 def step(ob_id):
     """Plain next-step text, or None for a row outside the published intent contract."""
     if ob_id == 'RLS-5-OB':
@@ -75,5 +146,9 @@ def proposal_steps(verdict):
     if not isinstance(verdict, dict) or verdict.get('profile') != PROFILE:
         return ''
     rows = [r for r in verdict.get('rows') or () if isinstance(r, dict) and r.get('status') == 'needs_intent']
-    lines = ['- `%s`: %s.' % (r['id'], text) for r in rows for text in [step(r.get('id'))] if text]
+    from .render import _kernel_road                   # OBSERVED-PG-ROAD-2: the product's one predicate of the road
+    core = _kernel_road(verdict)
+    sent = declaration_sent((verdict.get('input') or {}).get('files') if isinstance(verdict.get('input'), dict) else ())
+    lines = ['- `%s`: %s.' % (r['id'], text) for r in rows
+             for text in [(core and core_step(r.get('id'), sent)) or step(r.get('id'))] if text]
     return ('\n\nFields to review for this reading (an absent value needs your intent):\n\n' + '\n'.join(lines)) if lines else ''

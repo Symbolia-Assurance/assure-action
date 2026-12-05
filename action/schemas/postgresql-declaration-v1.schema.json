@@ -8,7 +8,7 @@
       "access_paths_complete"
     ]
   },
-  "description": "A declaration is a file in your repo at raw/declaration.json. Validation checks its shape. It names assumptions requiring operator confirmation and leaves verdicts to the checker. Existing legacy runtime declarations remain supported; add schema and id to validate against this public version. The declared predicate is matched by normalized SQL-text equality; tenant semantics are an operator assumption.",
+  "description": "A declaration is a file in your repo at raw/declaration.json. Validation checks its shape. It names assumptions requiring operator confirmation and leaves verdicts to the checker. A check refuses a declaration without schema and id; add both. The declared predicate is matched by normalized SQL-text equality; tenant semantics are an operator assumption.",
   "execution_authorized": false,
   "hardware_authorized": false,
   "industrial_release_authorized": false,

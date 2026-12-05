@@ -1605,15 +1605,25 @@ def changed_sentence(changed):
             % (len(changed), ", ".join(str(n) for n in changed)))
 
 
+ASSUMED_HOLDS = ("holds_on_assumed_interpreter", "holds_on_assumed_code")   # serve/render.py ASSUMED_HOLDS
+
+
 def rollup(goal, states):
-    """One goal's reading from its children's requirement states ({id: holds | disproven | not_established}):
-    `broken: <waypoints of the disproven children>`, else `holds for N of M checks[; K not decided yet]`."""
+    """One goal's reading from its children's requirement states ({id: holds | disproven | not_established}, or the
+    assumed grade a holding child rests on, ASSUMED_HOLDS): `broken: <waypoints of the disproven children>`, else
+    `holds for N of M checks[; A <the grade's words>]...[; K not decided yet]`: a child that holds on an assumed grade
+    is counted under the grade's words, never as not decided (S2-1 ruling T)."""
     broken = [waypoint for rid, _statement, waypoint in goal["rows"] if states.get(rid) == "disproven"]
     if broken:
         return "broken: " + " ".join(broken)
     held = sum(1 for rid, _statement, _w in goal["rows"] if states.get(rid) == "holds")
     total = len(goal["rows"])
-    return "holds for %d of %d checks" % (held, total) + ("; %d not decided yet" % (total - held) if held < total else "")
+    assumed = [(grade, sum(1 for rid, _statement, _w in goal["rows"] if states.get(rid) == grade))
+               for grade in ASSUMED_HOLDS]
+    rest = total - held - sum(n for _grade, n in assumed)
+    return ("holds for %d of %d checks" % (held, total)
+            + "".join("; %d %s" % (n, grade.replace("_", " ")) for grade, n in assumed if n)
+            + ("; %d not decided yet" % rest if rest else ""))
 
 
 def requirements_draft(record, notes=()):

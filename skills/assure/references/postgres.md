@@ -8,9 +8,9 @@ If the database is on Supabase, tell the operator so before any grant; do not gr
 
 ## What the runner needs
 
-- Outbound HTTPS to `api.symbolia.ai` (port 443).
+- Outbound HTTPS to `api.openpremise.com` (port 443).
 - A network path to your database, for a check with `connection`.
-- Python 3.14 and, for `connection`, the PostgreSQL client (`psql`).
+- Python 3.11 or later as `python3` (the `ubuntu-latest` runner has it) and, for `connection`, the PostgreSQL client (`psql`).
 
 ## 1. Get an API key
 
@@ -39,14 +39,15 @@ The smallest job, for files you collected and committed in `collected/` (referen
       - name: Assure check
         uses: Symbolia-Assurance/assure-action@v0
         with:
+          api-url: https://api.openpremise.com
           artefacts: collected
 ```
 
 With no `api-key` and no `id-token: write`, the Action stops before it collects or sends anything, with `bad_input` (exit 2) and a reason that names the line to add. A sign-in the API refuses is `unauthenticated` (exit 2), and `detail.identity` in the failure file names the check that failed; run the job again.
 
-### Or store a key from Symbolia
+### Or store a key from your account page
 
-Ask Symbolia for a key. It starts with `asr_`, and you receive it once. A key you pass is used, and the Action does not ask GitHub for an identity token.
+Sign in with GitHub at `https://openpremise.com` and create a key on your account page. It starts with `asr_`, and you receive it once. A key you pass is used, and the Action does not ask GitHub for an identity token.
 
 In your repository, open **Settings → Secrets and variables → Actions → New repository secret**:
 
@@ -155,6 +156,7 @@ jobs:
         id: assure
         uses: Symbolia-Assurance/assure-action@v0
         with:
+          api-url: https://api.openpremise.com
           profile: ${{ hashFiles('.assure/postgresql-declared-model.json') != '' && 'postgresql-declared-model' || 'postgresql-observed-baseline' }}
           connection: ${{ secrets.ASSURE_PG_CONNECTION }}
           collection-role: assure_collector
@@ -172,7 +174,7 @@ jobs:
 
 The job is named `assure`, so it never shares a name with your repository's own jobs, such as a `check` job that a ruleset requires. A workflow you added earlier whose Assure job is named `check` keeps working. Rename that job to `assure`, so your own required `check` reads only your own job; if a ruleset or branch protection requires Assure's job, require `assure`.
 
-Use `@v0` on the `Symbolia-Assurance/assure-action` line. It moves to each new release when Symbolia publishes, so you get fixes without editing your workflow. A moving ref runs what Symbolia last published; every release is first served by production and reviewed before merge, and each release also has an immutable tag `v0.1.N`. If your repository admits only actions pinned to a commit SHA, pin a release instead: `git ls-remote https://github.com/Symbolia-Assurance/assure-action refs/tags/v0.1.N 'refs/tags/v0.1.N^{}'` prints the release's commit SHA (on the `^{}` line when the tag is annotated, else on its only line), and each release's notes print the line to copy. Write the `uses:` line as `Symbolia-Assurance/assure-action@<40-hex sha> # v0.1.N`, so the comment names the release the SHA belongs to, and move both together to a newer release.
+Use `@v0` on the `Symbolia-Assurance/assure-action` line. It moves to each new release when Symbolia publishes, so you get fixes without editing your workflow. A moving ref runs what Symbolia last published; every release is first served by production and reviewed before merge, and each release also has an immutable tag `v0.1.N`. If your repository admits only actions pinned to a commit SHA, set `tag` to the release tag you selected. Then `git ls-remote https://github.com/Symbolia-Assurance/assure-action "refs/tags/$tag" "refs/tags/$tag^{}"` prints the release's commit SHA (on the `^{}` line when the tag is annotated, else on its only line), and each release's notes print the line to copy. Write the `uses:` line as `Symbolia-Assurance/assure-action@<40-hex sha> # <selected release tag>`, so the comment names the release the SHA belongs to, and move both together to a newer release.
 
 To freeze, pin a full 40-character commit SHA of `Symbolia-Assurance/assure-action` in place of `@v0`; in a clone, `git -C assure-action rev-parse HEAD` prints it. If your repository requires SHA pins, pin the commit that `@v0` resolves to; `gh api repos/Symbolia-Assurance/assure-action/commits/v0 -q .sha` prints it. Pin every third-party action to the full commit SHA of the release you trust. The `source:` line of `skills/assure/VERSION` names another commit: the Assure source commit the Action was built from. It is not a commit of the Action repository, so it never goes in a `uses:` line. The `pin:` line of `skills/assure/VERSION` says the same: the build cannot know which Action commit you pin, so it names none.
 
@@ -183,6 +185,7 @@ This workflow runs on every pull request, on every push to `main`, when you star
         id: assure
         uses: Symbolia-Assurance/assure-action@v0
         with:
+          api-url: https://api.openpremise.com
           api-key: ${{ secrets.ASSURE_API_KEY }}
 ```
 
@@ -190,9 +193,9 @@ This workflow runs on every pull request, on every push to `main`, when you star
 
 This workflow uses the intent-free profile, which needs no declaration. To check against a declaration you write, use `postgresql-declared-model` with collected files (references/postgres-local.md, section 9).
 
-On `postgresql-observed-baseline`, a declaration committed at `.assure/postgresql-declared-model.json` (where merging Assure's proposal pull request puts it) or `.assure/declaration.json` (one of another profile's `schema` is passed over, issue #3861) makes the same run also check `postgresql-declared-model`. In `mode: api` that is two checks, each charged, and the job summary says "two checks charged". To run one check, set `profile: postgresql-declared-model` to run the declared profile alone, or leave the declaration out of the checkout to run the observed profile alone.
+On `postgresql-observed-baseline`, a declaration committed at `.assure/postgresql-declared-model.json` (where merging Assure's proposal pull request puts it) or `.assure/declaration.json` (one of another profile's `schema` is passed over) makes the same run also check `postgresql-declared-model`. In `mode: api` that is two checks, each charged, and the job summary says "two checks charged". To run one check, set `profile: postgresql-declared-model` to run the declared profile alone, or leave the declaration out of the checkout to run the observed profile alone.
 
-The runner must reach your database and `api.symbolia.ai`. For a database on a private network, use a self-hosted runner inside that network with outbound HTTPS.
+The runner must reach your database and `api.openpremise.com`. For a database on a private network, use a self-hosted runner inside that network with outbound HTTPS.
 
 **A database your CI builds from your migrations.** This is the default for a private database: the runner never reaches your production database, and CI builds the same schema in a PostgreSQL that lives only for the job. The whole job, with a service container, your bootstrap SQL and your migrator, then the collection role (section 2), then the check:
 
@@ -255,6 +258,7 @@ jobs:
         id: assure
         uses: Symbolia-Assurance/assure-action@v0
         with:
+          api-url: https://api.openpremise.com
           profile: ${{ hashFiles('.assure/postgresql-declared-model.json') != '' && 'postgresql-declared-model' || 'postgresql-observed-baseline' }}
           connection: host=localhost port=5432 dbname=postgres user=assure_collector password=<the CI-only password>
           collection-role: assure_collector
@@ -338,5 +342,5 @@ The runner cannot read a managed server's configuration files, so the readings t
 ## Three things that will look odd today
 
 - **A refused machine (M2, client authentication) when the server has more than six databases or more than six users, as the checker counts them.** It counts the databases that allow connections, plus each one a `pg_hba.conf` rule names, and the login roles, plus each `+group`. The summary names the bound exceeded, for example "databases 7 (cap 6)" or "users 7 (cap 6)". The other machines still read, and the run stays green unless something is disproven. M2 also reads "missing method" today when any `pg_hba.conf` line uses `peer`, `ident` or another external authentication method (the Debian and Ubuntu default `local all postgres peer` included), until the checker bounds those methods.
-- **A `pg_hba.conf` rule with a quoted role name, an `@file` list or a regular-expression user reads `representation` or `missing method`, not a verdict.** Under the default `fail-on: fails` such a run can still pass; choose `fail-on: fails,not_collected` to make those readings stop the job. A rule the collector has to withhold (an unclosed quote, for example) appears as `not observed: pg_hba.conf line N (<reason>)`.
+- **A `pg_hba.conf` rule with a quoted role name, an `@file` list or a regular-expression user reads `representation` or `missing method`, not a verdict.** By default such a run can pass; `fail-on: fails,not_collected` stops it, and any run with a rule Assure does not decide yet. A rule the collector has to withhold (an unclosed quote, for example) appears as `not observed: pg_hba.conf line N (<reason>)`.
 - **Readings that read not observed or representation where you might expect a verdict.** On every major the collection role cannot read `pg_hba_file_rules` or `pg_file_settings` (nor, from 15, `pg_ident_file_mappings`), and the collector never reads `pg_subscription.subconninfo`, so the readings that need them read not observed. The search-path readings consider each supported SECURITY DEFINER function and login pair; unread search-path facts or exceeded schema/writer bounds remain named gaps. When pg_hba.conf itself cannot be collected, `GRANT SELECT ON pg_catalog.pg_hba_file_rules TO <your collection role>; GRANT EXECUTE ON FUNCTION pg_catalog.pg_hba_file_rules() TO <your collection role>` lets the collector read the server's own parse of the rules; on a managed service that cannot grant on pg_catalog the rules stay out of scope.

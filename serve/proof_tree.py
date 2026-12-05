@@ -4,7 +4,12 @@
 self-contained static HTML page. Deterministic and standard library only: no model, no network, nothing written anew.
 
 Every state is the verdict's own:
-- a check that is a requirement row reads the row's `state` (holds, disproven, not_established);
+- a check that is a requirement row reads the row's `state` (holds, disproven, not_established); S2-1 (KEY-RAILS node
+  3) and ruling T: a row that holds on an assumed grade (`render.assumed_grades`), and an obligation reading one that
+  no requirement row names, keep the machine state `not_established` (read by `_goal_state`, `_open` and the node's
+  class) and carry `assumed_grades`: they are counted under their grade (`_counts`), left out of "Not decided yet", and
+  their pill and evidence lead with the grade's words and its assumption (`render.assumption_lines`), what was read
+  kept; a goal whose every check holds plainly or on a grade carries the grades (`_held_grades`);
 - a check that is an obligation reading no requirement row names reads `disproven` when the job summary lists it as a
   disproof (`render.red_findings`), `holds` when its status is `holds` on a machine that was read, and
   `not_established` otherwise: the sets the pull request comment decides from (`render.pr_reading`);
@@ -56,7 +61,7 @@ import json
 import math
 import re
 
-from . import FLAGS, render
+from . import render
 
 SCHEMA = 'assure.proof-tree/v1'
 STATES = ('holds', 'not_established', 'disproven')
@@ -71,6 +76,7 @@ THEOREM_LABEL = 'Theorem'
 LIMIT_LABEL = 'Limit'
 HELD_LABEL = 'Held at'
 HELD_PAIR = "release %s; the run was made at release %s and carried here by a read of the server's source"
+ASSUMED_HOLDS = render.ASSUMED_HOLDS                 # the grades a holding child may rest on, for `rollup`
 GOALS_FROM_ROWS = ('Each requirement row stands as its own goal: the goal sentences of requirements.md were not '
                    'stored with this check, only the typed checks they were sent as.')
 # a typed goal row as the Action sends it (declare_proposal.typed_text): '- G1.1 [postgres]: <statement>'
@@ -84,7 +90,7 @@ FOOTER = 'Assure'
 # issue #6055, so `route_planned` is false) and the lines a page carries without a model
 FORMAL_MODEL_TIERS = ('usd_20', 'usd_200', 'usage', 'enterprise')
 REMODEL_ROUTE = 'POST /v1/premium/recheck'
-UPGRADE_LINE = 'Premium builds the formal model when you upgrade.'
+UPGRADE_LINE = 'This plan does not include the formal model.'      # BILL-STRINGS-1: no plan sold
 NOT_BUILT_LINE = 'Your formal model is being built; it shows here when it is ready.'
 # issue #6391: the profiles the Premium runner builds a model for (serve/premium_runner.py SERVES `profiles`; a test
 # holds the two equal), and the line a paid check of another profile carries without a model
@@ -94,7 +100,7 @@ NOT_OFFERED_LINE = 'No formal model is built for this profile, so none shows her
 # keeps a release account's verdict, not its model, and nothing kept says whether a model was built)
 NOT_HELD_LINE = ('No formal model is held for this check: a model is kept for 30 days after its check, '
                  'and this check is older.')
-UPGRADE_LINK_WORDS = 'Upgrade to Premium'
+UPGRADE_LINK_WORDS = 'Upgrade to Pro'
 MAX_CHANGED = 50
 _BUILT = re.compile(r'\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,9})?)?(?:Z|[+-]\d{2}:\d{2})?)?')
 _BLOB = re.compile(r'https://github\.com/[A-Za-z0-9][A-Za-z0-9_.-]{0,99}/[A-Za-z0-9_][A-Za-z0-9_.-]{0,99}/blob/'
@@ -137,9 +143,10 @@ def _locators(env, req, row, repository, commit):
             for loc in render._pr_locators(env, req, row)]
 
 
-def _evidence_facts(req, row):
+def _evidence_facts(req, row, readings=None):
     """The facts a check read, from the verdict: the premises, the declaration entry and the gaps a requirement row's
-    evidence names, then the checker's own reason for the reading."""
+    evidence names, then the checker's own reason for the reading (STEP-WORDS-1: never the kernel's reason code on the
+    new core's road, `render.reason_code` over the verdict's `readings`: a code is not a fact the check read)."""
     facts = []
     ev = [e for e in (req.get('evidence') if isinstance(req, dict) else None) or () if isinstance(e, dict)]
     premises = [p.get('premise_id') or p.get('id') for e in ev for p in e.get('premise_pins') or ()
@@ -152,7 +159,7 @@ def _evidence_facts(req, row):
     gaps = [g for e in ev for g in e.get('gap_ids') or () if render._scalar(g)]
     if _named(gaps):
         facts.append('not visible to the check: %s' % _named(gaps))
-    if isinstance(row, dict) and _text(row.get('reason')):
+    if isinstance(row, dict) and _text(row.get('reason')) and render.reason_code(readings, row) is None:
         facts.append('the checker read: %s' % _text(row['reason']))
     return facts[:MAX_FACTS]
 
@@ -193,10 +200,23 @@ def _check(env, cid, req, row, state, waypoint, *, repository, commit, source_li
     `line` (a line of the text the matcher read) to the requirements.md line it came from (`_source_lines`)."""
     row = row if isinstance(row, dict) else {}
     lab, name = render._pr_label(env, req, row)
+    # S2-1, ruling T: a requirement that holds on an assumed grade (render.assumed_grades), and an obligation reading
+    # one no requirement row names (`_obligation_grades`), keep `_row_state`'s machine state, not_established, and
+    # carry their grades: their pill, counts and evidence read the grade's words (decided, on an assumption)
+    if req is not None:
+        grades = render.assumed_grades(req) if req.get('state') == 'holds' else ()
+    else:
+        grades = _obligation_grades(env, row)
+    # PRE-PIN-WORDS-1 part I (the meaning reader's follow-on on series 2): a requirement disproven on an assumed grade
+    # keeps its machine state, disproven, and its count; its pill and evidence read the grade (render.assumed_grades)
+    # and the lines beneath it (render.assumption_lines)
+    disproven_on = ([g for g in render.assumed_grades(req) if g in render.ASSUMED_DISPROVEN]
+                    if req is not None and req.get('state') == 'disproven' else [])
     node = {'id': _text(cid), 'label': lab, 'waypoint': _text(waypoint) or name or lab, 'state': state,
             'status': row.get('status'), 'obligation': row.get('id'), 'machine': row.get('machine'),
             'plain_checked': render._pr_checked(env, req, row if req is None else None),
-            'requirement': None, 'evidence': {}}
+            'requirement': None, 'evidence': {}, **({'assumed_grades': list(grades)} if grades else {}),
+            **({'disproven_grades': disproven_on} if disproven_on else {})}
     if req is not None:
         line = req.get('line') if type(req.get('line')) is int else None
         node['requirement'] = {'id': _text(req.get('id')),
@@ -206,7 +226,8 @@ def _check(env, cid, req, row, state, waypoint, *, repository, commit, source_li
         sm = req.get('stored_method')
         if isinstance(sm, dict) and isinstance(sm.get('claim'), str):   # issue #4213: read by the Premium model's method
             node['stored_method'] = {'claim': _text(sm['claim']), 'route': _text(sm.get('route'))}
-    ev = {'facts': _evidence_facts(req, row), 'locators': _locators(env, req, row, repository, commit)}
+    ev = {'facts': _evidence_facts(req, row, env.get('readings')),
+          'locators': _locators(env, req, row, repository, commit)}
     if state == 'disproven':
         item = render._pr_item(env, ('disproven', row.get('id'), row), *render._pr_requirements(env))
         ev['what'] = _text(item.get('what'))
@@ -214,8 +235,10 @@ def _check(env, cid, req, row, state, waypoint, *, repository, commit, source_li
         ev['remedy'] = _text(item.get('fix'))
         ev['locators'] = [{'text': loc, 'href': render.blob_url(loc, repository, commit)}
                           for loc in item.get('locators') or ()] or ev['locators']
-    elif state == 'holds':
-        ev['bound'] = _bound(req)
+        if disproven_on:
+            ev['assumes'] = [t for t in (_whole(x) for x in render.assumption_lines(req)) if t]
+    elif state == 'holds' or grades:
+        ev['bound'] = None if grades else _bound(req)       # "holds within" is said of a plain holds alone
         if isinstance(row.get('basis'), str) and _text(row['basis']):
             ev['basis'] = _text(row['basis'])
         if isinstance(row.get('unproved'), list):
@@ -240,12 +263,20 @@ def _check(env, cid, req, row, state, waypoint, *, repository, commit, source_li
             ev['held_at'] = [{'release': a, 'from': b} for a, b in pairs]
         if not_shown:
             ev['held_at_not_shown'] = not_shown
+        if grades:                                  # what was read stays; its grade, and the one line beneath it
+            ev['reason_class'] = ev['cause'] = (req.get('reason_class') if req is not None
+                                                else render._pr_reason_class(env, row))
+            ev['reason'] = render.grades_words(grades)
+            ev['action'] = _text(req.get('establishing_action') if req is not None else _entry(env, row).get('action'))
+            # rule 2 (SERIES 2 mend 2, S2-3): a requirement's lines are every obligation's it matched, each once, in
+            # order (render.assumption_lines over its details), never its first matched reading's alone
+            ev['assumes'] = [t for t in (_whole(x) for x in render.assumption_lines(req if req is not None else row)) if t]
     else:
         cls = (req.get('reason_class') if req is not None else None) or render._pr_reason_class(env, row)
         entry = _entry(env, row) if req is None else {}
         ev['reason_class'] = cls
         ev['cause'] = entry.get('reason_class') or cls      # the class the verdict's undecided_by_cause groups by
-        ev['reason'] = render._pr_unchecked_words(env, cls)
+        ev['reason'] = render._pr_unchecked_words(env, cls, row=row if req is None else None)     # STEP-WORDS-1
         ev['action'] = _text(req.get('establishing_action') if req is not None else entry.get('action'))
     shown, left = _premises(row)
     if shown:
@@ -363,6 +394,36 @@ def _kept_lines(typed_text, goals):
     return source, goal_lines
 
 
+def _obligation_grades(env, row):
+    """(status,) for an obligation reading that holds on an assumed grade on a machine that was read (not kept on a
+    refused one, not turned), as the pull request comment's conditional section reads it; else ()."""
+    if (row.get('status') in render.ASSUMED_HOLDS and row.get('machine') in render._read_set(env)
+            and not render.kept_on_refused(env, row) and not render.turned(row)):
+        return (row['status'],)
+    return ()
+
+
+def _held_grades(checks):
+    """S2-1 ruling T: the grades, in ASSUMED_GRADES order, of `checks` when every one holds plainly or on an assumed
+    grade and one does (a goal then shows them on its pill, never "not established"); None otherwise."""
+    held_on = [c for c in checks if c.get('assumed_grades')]
+    if not held_on or not all(c['state'] == 'holds' or c.get('assumed_grades') for c in checks):
+        return None
+    return [g for g in render.ASSUMED_GRADES if any(g in c['assumed_grades'] for c in held_on)]
+
+
+def _counts(checks):
+    """{holds, not_established, disproven, checks} of `checks`; S2-1 ruling T: a check standing on an assumed grade
+    is counted once under its (first) grade, present only when one does, never as not established."""
+    out = {s: 0 for s in STATES}
+    for c in checks:
+        key = c['assumed_grades'][0] if c.get('assumed_grades') else c['state']
+        if key in out or c.get('assumed_grades'):
+            out[key] = out.get(key, 0) + 1
+    out['checks'] = len(checks)
+    return out
+
+
 def _goal_state(states):
     if 'disproven' in states:
         return 'disproven'
@@ -406,13 +467,17 @@ def build(verdict, companion=None, requirements_text=None, *, proposal=None, goa
     source_line, goal_lines = (_kept_lines(requirements_text, goals) if goals_kept
                                else _source_lines(requirements_text, goals, goals_unstored))
 
-    checks, matched = [], set()
+    checks, matched, req_states = [], set(), {}
     for req in reqs:
         ms = [m for m in req.get('matched_obligations') or () if isinstance(m, dict)]
         row = next((r for r in rows if any(r.get('machine') == m.get('machine') and r.get('id') == m.get('id')
                                            for m in ms)), None)
         matched.update((m.get('machine'), m.get('id')) for m in ms)
         state = req.get('state') if req.get('state') in STATES else 'not_established'
+        grades = render.assumed_grades(req) if state == 'holds' else ()
+        req_states[req.get('id')] = grades[0] if grades else state      # the roll-up counts it under its grade
+        if grades:
+            state = 'not_established'               # S2-1: `_row_state`'s machine state for an assumed grade
         words = render._pr_words(env, row.get('id'), 'short_name') if row else None
         checks.append(_check(env, req.get('id'), req, row, state,
                              waypoints.get(req.get('id')) or words or req.get('sentence'),
@@ -433,12 +498,13 @@ def build(verdict, companion=None, requirements_text=None, *, proposal=None, goa
         roll = proposal.rollup if proposal is not None else rollup
         for g in goals:
             ids = [rid for rid, _s, _w in g['rows']]
+            held = _held_grades([c for c in checks if c['id'] in ids])
             out_goals.append({'id': _text(g.get('id')), 'sentence': _text(g.get('english')),
                               'line': goal_lines.get(g.get('id')) or (None if goals_kept else
                                                                        _goal_line(g.get('english'), requirements_text)),
-                              'rollup': _text(roll(g, {r.get('id'): r.get('state') for r in reqs})),
+                              'rollup': _text(roll(g, {r.get('id'): req_states.get(r.get('id')) for r in reqs})),
                               'state': _goal_state([states.get(i) for i in ids if i in states]),
-                              'checks': [i for i in ids if i in states]})
+                              'checks': [i for i in ids if i in states], **({'assumed_grades': held} if held else {})})
         grouped = {i for g in out_goals for i in g['checks']}
         for c in checks:                     # a row no goal names stands as its own goal
             if c['id'] not in grouped:
@@ -449,11 +515,10 @@ def build(verdict, companion=None, requirements_text=None, *, proposal=None, goa
         note = GOALS_FROM_ROWS if (companion is not None or goals or goals_unstored) and checks else None
 
     every = checks + others
-    counts = {s: sum(1 for c in every if c['state'] == s) for s in STATES}
-    counts['checks'] = len(every)
+    counts = _counts(every)
     not_decided = {}
     for c in every:
-        if c['state'] != 'not_established':
+        if c['state'] != 'not_established' or c.get('assumed_grades'):     # ruling T: decided, on an assumption
             continue
         g = not_decided.setdefault(c['evidence']['reason'], {'reason': c['evidence']['reason'], 'checks': []})
         g['checks'].append({'id': c['id'], 'waypoint': c['waypoint'], 'action': c['evidence']['action'],
@@ -474,12 +539,13 @@ def build(verdict, companion=None, requirements_text=None, *, proposal=None, goa
                           model_retention_over=model_retention_over, profile=env.get('profile'),
                           obligation_words={k: render._pr_words(env, k, 'short_name')
                                             for k in env.get('obligation_words') or ()
-                                            if isinstance(env.get('obligation_words'), dict)})
+                                            if isinstance(env.get('obligation_words'), dict)},
+                          core=render._kernel_road(env))       # PRE-PIN-WORDS-1: the base's one predicate
     return {'schema': SCHEMA, 'check_id': header['check_id'],
             'header': header, 'counts': counts, 'goals': out_goals, 'checks': checks,
             'other_checks': others, 'formal_model': layer2,
             'not_decided': sorted(not_decided.values(), key=lambda g: (-len(g['checks']), g['reason'])),
-            'no_reading': reading['no_reading'], 'note': note, **FLAGS}
+            'no_reading': reading['no_reading'], 'note': note}
 
 # ---------- layer 2: the formal model (Premium) ----------
 def _usd(value):
@@ -630,8 +696,10 @@ def drift_of(model, repository_files=None):
 
 
 def formal_model(tier, model, repository_files=None, *, budget=None, remodel_quote_usd=None, remodel_parts=None,
-                 checks=(), obligation_words=None, upgrade_url=None, model_retention_over=False, profile=None):
-    """Layer 2 of the tree (module docstring), or None when no tier is named. A tier without the formal model:
+                 checks=(), obligation_words=None, upgrade_url=None, model_retention_over=False, profile=None,
+                 core=False):
+    """Layer 2 of the tree (module docstring), or None when no tier is named. A named profile outside MODEL_PROFILES
+    with no model: {state: 'not_offered', line} on every plan. A tier without the formal model:
     {state: 'upgrade', line}. No model (or one without its pinned digests): {state: 'not_built', line},
     or {state: 'not_held', line} with `model_retention_over` (issue #5160: the check is past the 30 days a model is
     kept for, so none is held, whether or not one was built), or {state: 'not_offered', line} when `profile` (the
@@ -641,19 +709,22 @@ def formal_model(tier, model, repository_files=None, *, budget=None, remodel_quo
     layer-1 check's waypoint, else the requirement sentence) with the model's own state, and opens to `checks`: the
     model's reading of the obligation the row matched ({id, words, state, routes}: the profile's short name for it,
     its state and the routes its reading names; none when the row matched no obligation or the model carries no
-    obligation readings). `remodel` only when drifted."""
+    obligation readings). `remodel` only when drifted. PRE-PIN-WORDS-1: with `core` (the verdict came from this
+    release's own core) and a model whose paid build stated a method, `not_evaluated` is the one sentence
+    (render.stored_methods_sentence) that this release does not evaluate stored methods."""
     if tier is None:
         return None
+    m = model if isinstance(model, dict) and tier in FORMAL_MODEL_TIERS else {}
+    found = _drift(m, repository_files)
+    # PLAN-GATES-OUT-1: a profile no model is built for reads the same on every plan, before any plan is named
+    if found is None and isinstance(profile, str) and profile and profile not in MODEL_PROFILES:
+        return {'state': 'not_offered', 'line': NOT_OFFERED_LINE}
     if tier not in FORMAL_MODEL_TIERS:
         out = {'state': 'upgrade', 'line': UPGRADE_LINE}
         if isinstance(upgrade_url, str) and render._UPGRADE_URL.fullmatch(upgrade_url):
             out['url'] = upgrade_url
         return out
-    m = model if isinstance(model, dict) else {}
-    found = _drift(m, repository_files)
     if found is None:
-        if isinstance(profile, str) and profile and profile not in MODEL_PROFILES:
-            return {'state': 'not_offered', 'line': NOT_OFFERED_LINE}
         return {'state': 'not_held', 'line': NOT_HELD_LINE} if model_retention_over else \
             {'state': 'not_built', 'line': NOT_BUILT_LINE}
     state, changed = found
@@ -698,18 +769,21 @@ def formal_model(tier, model, repository_files=None, *, budget=None, remodel_quo
            'branches': branches, 'remodel': None}
     if state == 'drifted':
         out['remodel'] = _remodel(budget, remodel_quote_usd, remodel_parts, words)
+    paid = m.get('paid') if isinstance(m.get('paid'), dict) else {}
+    if core and isinstance(paid.get('stored_methods'), list) and paid['stored_methods']:
+        out['not_evaluated'] = render.stored_methods_sentence()
     return out
 
 
 def rollup(goal, states):
     """One goal's reading from its children's requirement states: `declare_proposal.rollup`, word for word, for the
-    server, which holds no drafter module (a test holds the two equal)."""
+    server, which holds no drafter module (a test holds the two equal). S2-1 ruling T: a child that holds on an assumed
+    grade (its state given as the grade, `build`) is counted under the grade's words, never as not decided. SERIES 2
+    mend 2: the sentence is render.rollup_words's, the one builder the compiler's roll-up says too."""
     broken = [waypoint for rid, _statement, waypoint in goal['rows'] if states.get(rid) == 'disproven']
     if broken:
         return 'broken: ' + ' '.join(broken)
-    held = sum(1 for rid, _statement, _w in goal['rows'] if states.get(rid) == 'holds')
-    total = len(goal['rows'])
-    return 'holds for %d of %d checks' % (held, total) + ('; %d not decided yet' % (total - held) if held < total else '')
+    return render.rollup_words([states.get(rid) for rid, _statement, _w in goal['rows']], undecided=True)
 
 
 def goal_map(goals, requirements_text=None):
@@ -753,7 +827,9 @@ def goals_of(goal_map_value):
 def _row_goal(check):
     return {'id': check['id'], 'sentence': (check['requirement'] or {}).get('sentence') or check['waypoint'],
             'line': (check['requirement'] or {}).get('line'), 'rollup': None,
-            'state': check['state'], 'checks': [check['id']]}
+            'state': check['state'], 'checks': [check['id']],
+            **({'assumed_grades': check['assumed_grades']} if check.get('assumed_grades') else {}),
+            **({'disproven_grades': check['disproven_grades']} if check.get('disproven_grades') else {})}
 
 
 def _header(env, repository, commit):
@@ -846,9 +922,12 @@ def _e(value):
     return html.escape('' if value is None else str(value), quote=True)
 
 
-def _pill(state):
+def _pill(state, grades=None):
+    """A state's pill; S2-1: a node standing on an assumed grade (`assumed_grades`) reads its grades in the tree's
+    words (render.grades_words) on its state's pill, never holds."""
     state = state if state in STATES else 'not_established'
-    return '<span class="w w-%s">%s</span>' % (state, _e(STATE_WORDS[state]))
+    words = render.grades_words(grades) if grades else STATE_WORDS[state]
+    return '<span class="w w-%s">%s</span>' % (state, _e(words))
 
 
 def _loc(loc):
@@ -862,13 +941,17 @@ def _loc(loc):
 def _evidence_html(c):
     ev, items = c.get('evidence') or {}, []
     req = c.get('requirement')
+    grades = c.get('assumed_grades') or c.get('disproven_grades')
+    if grades:     # S2-1 ruling T (and PRE-PIN-WORDS-1 part I): it leads with its grade's words and the line beneath
+        words = _e(render.grades_words(grades).capitalize())
+        items.append('<b>%s:</b> %s' % (words, _e('; '.join(ev['assumes']))) if ev.get('assumes') else '<b>%s</b>' % words)
     if c['state'] == 'disproven':
         if ev.get('what'):
             items.append('<b>What the change does:</b> %s' % _e(ev['what']))
         if ev.get('witness'):
             items.append('<b>Counterexample:</b> %s' % _e(ev['witness']))
-    elif c.get('plain_checked') and c['state'] == 'holds':
-        items.append('<b>What was checked:</b> %s' % _e(c['plain_checked']))
+    elif c.get('plain_checked') and (c['state'] == 'holds' or c.get('assumed_grades')):
+        items.append('<b>What was read:</b> %s' % _e(c['plain_checked']))
     if ev.get('locators'):
         items.append('at %s' % ', '.join(_loc(x) for x in ev['locators']))
     for f in ev.get('facts') or ():
@@ -878,7 +961,7 @@ def _evidence_html(c):
                                                        ''.join('; %s: %s' % (_e(k), _e(v)) for k, v in p['members'])))
     if ev.get('premises_not_shown'):
         items.append('<b>%s:</b> %d %s' % (_e(PREMISE_LABEL), ev['premises_not_shown'], _e(PREMISES_NOT_SHOWN)))
-    if c['state'] == 'holds':
+    if c['state'] == 'holds' or c.get('assumed_grades'):
         if ev.get('basis'):
             items.append('<b>%s:</b> %s' % (_e(BASIS_LABEL), _e(ev['basis'])))
         for w in ev.get('unproved') or ():
@@ -898,7 +981,7 @@ def _evidence_html(c):
             items.append('<b>%s:</b> %d %s' % (_e(HELD_LABEL), ev['held_at_not_shown'], _e(PREMISES_NOT_SHOWN)))
     if ev.get('bound'):
         items.append('holds within: %s' % _e(ev['bound']))
-    if c['state'] == 'not_established':
+    if c['state'] == 'not_established' and not c.get('assumed_grades'):
         items.append('<b>Not decided:</b> %s' % _e(ev.get('reason')))
         if ev.get('action'):
             items.append('<b>Next:</b> %s' % _e(ev['action']))
@@ -918,14 +1001,18 @@ def _open(state):
 
 def _check_html(c):
     return ('<li class="n n-%s">%s<summary><div class="row">%s<span class="t">%s</span><span class="tag">%s'
-            '</span></div></summary>%s</details></li>' % (c['state'], _open(c['state']), _pill(c['state']),
+            '</span></div></summary>%s</details></li>' % (c['state'], _open(c['state']),
+                                                         _pill(c['state'], c.get('assumed_grades')
+                                                               or c.get('disproven_grades')),
                                                          _e(c['waypoint']),
                                                          _e(c['id']), _evidence_html(c)))
 
 
 def _sum(counts):
-    return ('%d hold &middot; %d not established &middot; %d disproven &middot; %d checks'
-            % (counts['holds'], counts['not_established'], counts['disproven'], counts['checks']))
+    """The counts in words; S2-1 ruling T: each assumed grade's count after the holds, in the grade's words."""
+    graded = ''.join(' &middot; %d %s' % (counts[g], _e(render.label(g))) for g in ASSUMED_HOLDS if counts.get(g))
+    return ('%d hold%s &middot; %d not established &middot; %d disproven &middot; %d checks'
+            % (counts['holds'], graded, counts['not_established'], counts['disproven'], counts['checks']))
 
 
 def _money(value):
@@ -971,8 +1058,8 @@ def _model_html(fm):
     at = ' from commit %s' % _e(fm['model_commit'][:7]) if fm.get('model_commit') else ''
     scope = ', covering %s' % _e(', '.join(fm['scope'])) if fm.get('scope') else ''
     if fm['state'] == 'current':
-        out.append('<div class="root"><p class="t">Proven against this code</p><p class="sum">Modelled%s%s%s. Every '
-                   'file it read is unchanged in this run.</p></div>' % (when, at, scope))
+        out.append('<div class="root"><p class="t">Current for this run; every file the model read is unchanged since '
+                   'it was modelled.</p><p class="sum">Modelled%s%s%s.</p></div>' % (when, at, scope))
     elif fm['state'] == 'drifted':
         n = fm.get('changed_count') or 0
         out.append('<div class="root"><p class="t">%s since this was modelled</p><p class="sum">Modelled%s%s%s. The '
@@ -986,6 +1073,8 @@ def _model_html(fm):
     else:
         out.append('<div class="root"><p class="t">Modelled%s%s%s</p><p class="sum">This run\'s file list was not '
                    'read, so whether the code changed since is not established.</p></div>' % (when, at, scope))
+    if isinstance(fm.get('not_evaluated'), str):      # PRE-PIN-WORDS-1: stored methods are not evaluated here
+        out.append('<p class="note">%s</p>' % _e(fm['not_evaluated']))
     branches = fm.get('branches') or []
     if branches:
         rows = ''.join(_branch_html(b) for b in branches)
@@ -1029,13 +1118,15 @@ def render_html(tree):
            '<div class="legend">%s</div>' % ''.join(_pill(s) for s in ('holds', 'not_established', 'disproven')),
            '<p class="tools"><a id="expand-all" href="#expand-all">Expand all</a>'
            '<a id="collapse" href="#collapse">Collapse</a></p></header>']
+    held_on = [g for g in ASSUMED_HOLDS if counts.get(g)]          # ruling T: every check holds, some on a grade
     root = 'disproven' if counts.get('disproven') else 'holds' if counts.get('checks') and \
-        counts.get('holds') == counts.get('checks') else 'not_established'
+        (counts.get('holds') or 0) + sum(counts[g] for g in held_on) == counts.get('checks') else 'not_established'
     title = 'Check of %s' % (h.get('repository') or 'this repository')
     if h.get('commit'):
         title += ' at commit %s' % h['commit'][:7]
     out += ['<section aria-labelledby="s-goals">', '<h2 id="s-goals">Goals</h2>',
-            '<div class="root"><div class="row">%s<span class="t">%s</span></div>' % (_pill(root), _e(title)),
+            '<div class="root"><div class="row">%s<span class="t">%s</span></div>' % (
+                _pill('not_established', held_on) if root == 'holds' and held_on else _pill(root), _e(title)),
             '<p class="sum">%s</p></div>' % _sum(counts)]
     if t.get('no_reading'):
         out.append('<p class="note">%s</p>' % _e(t['no_reading']))
@@ -1045,7 +1136,9 @@ def render_html(tree):
         kids = ''.join(_check_html(by_id[i]) for i in g.get('checks') or () if i in by_id)
         out.append('<li class="g n-%s">%s<summary><div class="row">%s<span class="t">%s</span>'
                    '<span class="tag">%s</span></div>%s</summary><ul class="tree">%s</ul>'
-                   '</details></li>' % (g['state'], _open(g['state']), _pill(g['state']), _e(g.get('sentence')), tag,
+                   '</details></li>' % (g['state'], _open(g['state']),
+                                        _pill(g['state'], g.get('assumed_grades') or g.get('disproven_grades')),
+                                        _e(g.get('sentence')), tag,
                                         '<div class="roll">%s</div>' % _e(g['rollup']) if g.get('rollup') else '',
                                         kids))
     out.append('</ul>')
@@ -1055,8 +1148,7 @@ def render_html(tree):
     if t.get('other_checks'):
         oc = t['other_checks']
         out += ['<section aria-labelledby="s-other">', '<h2 id="s-other">Other checks the profile reads</h2>',
-                '<p class="sum">%s</p>' % _sum({s: sum(1 for c in oc if c['state'] == s) for s in STATES}
-                                               | {'checks': len(oc)}),
+                '<p class="sum">%s</p>' % _sum(_counts(oc)),
                 '<ul class="tree">%s</ul>' % ''.join(_check_html(c) for c in oc), '</section>']
     if t.get('not_decided'):
         out += ['<section aria-labelledby="s-nd">', '<h2 id="s-nd">Not decided yet</h2>', '<ul class="tree">']
@@ -1072,7 +1164,7 @@ def render_html(tree):
                            rows))
         out += ['</ul>', '</section>']
     facts = [('Profile', h.get('profile')), ('Repository', h.get('repository')), ('Commit', h.get('commit')),
-             ('Check', h.get('check_id')), ('First checked', h.get('first_checked_at')),
+             ('Check', h.get('check_id')), ('First recorded', h.get('first_checked_at')),
              ('Reading', h.get('verdict_line')), ('Machines', h.get('machines')), ('Bounds', h.get('bounds')),
              ('Engine', ('commit %s, release %s' % ((h.get('engine') or {}).get('commit'),
                                                      (h.get('engine') or {}).get('release')))
@@ -1091,5 +1183,12 @@ def proven(tree):
     """(X, Y): the checks that hold and every check, from the tree's own counts."""
     c = (tree or {}).get('counts') or {}
     return int(c.get('holds') or 0), int(c.get('checks') or 0)
+
+
+def on_assumptions(tree):
+    """N: the checks that hold on a named assumption (the tree's counts of each ASSUMED_HOLDS grade, `_counts`), for the
+    comment's "Proof tree: X of Y checks hold, N on named assumptions" (the meaning reader's point 3)."""
+    c = (tree or {}).get('counts') or {}
+    return sum(int(c.get(g) or 0) for g in ASSUMED_HOLDS)
 
 # execution_authorized false; hardware_authorized false; industrial_release_authorized false; release_allowed false; physical_validation false; simulation true; self_approved false.

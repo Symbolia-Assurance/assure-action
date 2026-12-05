@@ -1,18 +1,18 @@
 # The adapter bridge
 
-The adapter bridge (contract `assure.adapter-bridge/v1`) lets a standard-library `http.server` app that Assure does not read natively get the sign-in check. You, or your coding agent, write a short map from your app onto the `python/stdlib-http` adapter Assure serves. Assure reads that map against your code on every run.
+The adapter bridge (contract `assure.adapter-bridge/v1`) maps a standard-library `http.server` application's routes and guard into a declaration. The local self-check and the hosted lint route inspect that map. The v0.2.0 check uses the pinned native kernel to decide which sign-in obligations it can establish.
 
 ## When to use it
 
 Assure reads one standard-library shape natively: a module-level literal route table and one dispatcher that calls one guard before it answers, the shape of Assure's own API. Use the bridge when your repository serves HTTP with `http.server` and has any other shape, for example routes chosen inside `do_GET` and `do_POST`, assets answered before the guard, and a guard method that raises.
 
-You will know you need it when the check of a `python/stdlib-http` declaration reads yellow and its refusal names a place in your code with a class such as `route_table_unrecognised`, `definition_absent`, `unknown_registration_form`, `unsupported_server_idiom` or `guard_shape`. The Action also stops with `bad_input` on a repository that imports `http.server` and no web framework and has no `.assure/declaration.json`: write the declaration below.
+Use the local self-check or `POST /v1/lint` for bridge diagnostics. A lint finding on a `python/stdlib-http` declaration can name a place in your code with a class such as `route_table_unrecognised`, `definition_absent`, `unknown_registration_form`, `unsupported_server_idiom` or `guard_shape`. The Action also stops with `bad_input` on a repository that imports `http.server` and no web framework and has no `.assure/declaration.json`: write the declaration below.
 
 The bridge lives in your repository, in `.assure/declaration.json`, under the key `bridge`. The Action sends that file with the check after you choose to submit it.
 
-Use an unmodified `http.server.HTTPServer` or `ThreadingHTTPServer`. When the files read construct the server, Assure resolves that constructor by import and checks that your handler is its handler argument. Server subclasses, dispatch replacements and unknown factories refuse the bridge. When startup is outside the files read, the verdict states that the server is the standard library's, unmodified, as your premise.
+Use an unmodified `http.server.HTTPServer` or `ThreadingHTTPServer`. When the files read construct the server, Assure resolves that constructor by import and checks that your handler is its handler argument. Server subclasses, dispatch replacements and unknown factories refuse the bridge. When startup is outside the files read, use of the unmodified standard-library server is a declared premise of the bridge self-check.
 
-A visible constructor must receive the unshadowed declared class in the handler file. Its instance stays local and uses the standard server methods. Direct access to `socketserver` or `threading`, server-socket replacement and local copies of those modules refuse the bridge. The verdict retains an explicit premise that dispatch dependencies outside the files read are unmodified.
+A visible constructor must receive the unshadowed declared class in the handler file. Its instance stays local and uses the standard server methods. Direct access to `socketserver` or `threading`, server-socket replacement and local copies of those modules refuse the bridge. The bridge self-check lists the assumption that dispatch dependencies outside the files read are unmodified.
 
 Before an agent submits a bridge, it asks once: "Would you like to submit this data to improve Assure's coverage of your requirements?" It names what will be sent: the declaration (including the bridge's route map and header names), the selected application source files and the requirements included in the check. It waits for yes before committing or pushing a change that submits those files. If you decline, it keeps the bridge local and can still run the self-check. On paid tiers, use of this data for product improvement stays off unless you say yes.
 
@@ -46,9 +46,9 @@ The declaration is schema `assure.identity.declaration/v1` with `stack` `python/
 
 `public` and `routes` hold at most 256 routes each, `routes` at least one, and no route appears twice across the two. The methods are `GET`, `POST`, `PUT`, `PATCH`, `DELETE`, `HEAD` and `OPTIONS`. A path starts with `/` and holds no space; write a path parameter as `{name}`. List the same public routes in the declaration's `public_routes`.
 
-## What Assure reads on every run
+## What the bridge self-check reads
 
-The bridge names things. It never says that a route is protected: Assure reads that from the bytes, every run, with the same code as the self-check. These are the limits your code must keep:
+The bridge names the routes and guard. The local self-check and lint inspect their definitions in the submitted source under the following limits.
 
 - The handler class body holds only plain `def` methods, with no decorator, and `NAME = <constant>` lines. No method is defined twice, and none takes the name of a request attribute such as `headers`, `path` or `server`.
 - Every `do_<METHOD>` of the class runs the guard as its first statement, after only blocks of the form `if self.path in ("/", "/app.js"): ... return` that answer the public paths. The guard is called with constant arguments only, as in `self.check()` or `self.check(mutation=True)`.
@@ -59,7 +59,7 @@ The bridge names things. It never says that a route is protected: Assure reads t
 - Nothing in the files read replaces what the bridge names: no assignment to the guard, a `do_<METHOD>` or a hook, no `setattr` or `delattr` of them, no subclass of the handler, no other request-handler class, and no `exec`, `eval`, `globals`, `vars`, `__dict__`, `__class__` or similar. The handler class name is bound once, by its `class` statement, and used only as the handler argument of the server call; `secrets`, `hmac` and `compare_digest` are bound only by import.
 - Every stated route's `match` literal is in the code.
 
-Any disagreement is a fault. A fault refuses the check: the run reads yellow, names the rule and the place, and never reads as holding.
+The bridge self-check reports a disagreement as a fault and names the rule and place. Use lint to obtain the corresponding pre-launch finding.
 
 If the next step names a shape this contract cannot map, [Extend Assure's coverage](EXTEND-COVERAGE.md) compares a coverage request with the bridge and a supported configuration premise. Keep the refused reading until its named gap is resolved.
 
@@ -109,7 +109,7 @@ Each fault names its rule, the file and line or the field, what Assure expected 
 
 ## What is stated by you
 
-Some facts cannot be read from the bytes. The bridge states them, and the verdict prints each one as a premise with source `declared`:
+The bridge records the following facts as your declarations. Historical coverage checks how the earlier verdict presented these premises with source `declared`.
 
 - The routes your adapter lists are the routes you mean. Every request the unmodified standard-library server dispatches to the handler that is not on the public list reaches the guard first, read from the code.
 - No file outside `app_roots` rebinds the handler class or its guard. The bridge reads only the files under `app_roots`, so it cannot see a rebinding made elsewhere.
@@ -118,7 +118,7 @@ Some facts cannot be read from the bytes. The bridge states them, and the verdic
 - When server construction is outside the files read, the server that runs the handler is `http.server`'s, unmodified.
 - Each sentence in `stated`.
 
-Each premise ends "(stated by you)" and is counted in the bounds line as "declared premises: n". Each requirement row's reason ends "assuming your adapter's mapping (stated by you)", and the verdict's scope notes carry one line per premise beginning "Adapter bridge (assure.adapter-bridge/v1, re-read against your code on this run)". The pull request comment and the job summary list the same premises under the heading "Assuming your adapter (stated by you)". One premise is read from your code: whether the guard compares with `compare_digest`, a constant-time compare.
+The earlier bridge verdict displayed these details. Each premise ends "(stated by you)" and is counted in the bounds line as "declared premises: n". Each requirement row's reason ends "assuming your adapter's mapping (stated by you)", and the verdict's scope notes carry one line per premise beginning "Adapter bridge (assure.adapter-bridge/v1, re-read against your code on this run)". The pull request comment and the job summary list the same premises under the heading "Assuming your adapter (stated by you)". One premise is read from your code: whether the guard compares with `compare_digest`, a constant-time compare.
 
 ## Worked example
 
@@ -259,7 +259,7 @@ The self-check ships in the public Action repository as `action/adapter_bridge.p
 
 1. Print a pre-filled bridge from your code. It names the first `BaseHTTPRequestHandler` subclass, the first `self.<method>(...)` statement after the public blocks as the guard, and the public paths, and leaves one `TODO` route per `do_<METHOD>`, beside a `credentials` entry pre-filled with the header the guard compares.
 2. Edit it into `.assure/declaration.json` under `bridge`: one route per route behind the guard, with the literal the code selects it by, and `guard.credential` set to the `id` of a `credentials` entry for the header the guard reads. Fill in the rest of the declaration as in the worked example.
-3. Run the check. Exit 0: the bridge matches your code, and the lines it prints are what the verdict will state as premises. Exit 2: each fault is printed with its rule, its place, what was expected and what was found; fix each one and run it again.
+3. Run the local self-check. Exit 0 means it accepted the map and printed its declared premises. Exit 2 lists each fault, its source location and what the self-check expected. Correct the fault and rerun the local command.
 4. Ask for the submission consent above and wait for yes. Commit `.assure/declaration.json` and push. The Action sends it with every check.
 
 From a checkout of the public Action repository, with your repository at `/path/to/repo`:
@@ -271,4 +271,10 @@ python3.14 -B -m action.adapter_bridge template --root /path/to/repo
 python3.14 -B -m action.adapter_bridge check --root /path/to/repo
 ```
 
-`--declaration` names another declaration path, relative to `--root`; the default is `.assure/declaration.json`. The server runs the same verification on every check, so a bridge that passes the self-check reads the same way there, and a change to your code that breaks the map refuses the next check until the bridge matches again.
+`--declaration` names another declaration path relative to `--root`. It defaults to `.assure/declaration.json`.
+
+## Lint, native results and billing
+
+`POST /v1/lint` is the uncharged pre-launch check. Use it to diagnose a missing route table or a bridge that names a missing guard. Lint can report the specific bridge rule and the file or declaration field to fix.
+
+A hosted bridge check incurs the input charge when it lays out the files and launches the native kernel. A verdict, a `no_verdict` result and a counted refusal of the submitted source all incur that charge. BILL-WIRE-1 step 1d waives the input charge for a refusal of kind `declaration_invalid`, including when the kernel executed to identify the declaration fault. In the two recorded v0.2.0 examples, OpenPremise `cc3bce0f` returned `no_verdict` with all eleven identity obligations unestablished for both a missing bridge and a bridge naming the wrong guard. It supplied no bridge-specific fix. A separate example with invalid Python syntax launched the kernel, which refused the file. That check was chargeable. Use the local self-check or lint for the bridge diagnostic before submitting a check.

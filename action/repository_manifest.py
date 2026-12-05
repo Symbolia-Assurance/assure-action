@@ -48,6 +48,7 @@ physical_validation false; simulation true; self_approved false."""
 from __future__ import annotations
 
 import ast
+import errno
 import hashlib
 import json
 import os
@@ -61,7 +62,13 @@ from pathlib import Path
 from serve import FLAGS
 from serve.outcomes import Refusal
 
+from . import withhold
+
 PROFILE = 'python-auth-declared-model'
+from action import nextjs_collect
+
+NEXTJS_PROFILE = nextjs_collect.PROFILE
+EXPRESS_PROFILE = withhold.EXPRESS_PROFILE
 NAME = 'raw/REPOSITORY.json'
 PREFIX = 'raw/repository/'
 SCHEMA = 'assure.codeauth.repository/v1'
@@ -140,13 +147,13 @@ def manifest(files, root, commit, modes=None):
     return {'schema': SCHEMA, 'commit': commit, 'tree': git_tree_id(entries), 'files': rows, **FLAGS}
 
 
-def complete(collected, profile, root, env, modes=None):
-    """Add `raw/REPOSITORY.json` to `collected.files` when `profile` is python-auth and none was supplied. Returns the
-    document written, or None when nothing was added."""
-    if profile != PROFILE or NAME in collected.files:
+def complete(collected, profile, root, env, modes=None, *, commit=None):
+    """Add `raw/REPOSITORY.json` for a Python or Express checkout when none was supplied. Returns the
+    document written, or None when nothing was added. A snapshot may supply its pinned commit directly."""
+    if profile not in (PROFILE, EXPRESS_PROFILE, NEXTJS_PROFILE) or NAME in collected.files:
         return None
-    commit = head_commit(root, env)
-    if commit is None:
+    commit = head_commit(root, env) if commit is None else commit
+    if not isinstance(commit, str) or not _HEX40.fullmatch(commit):
         raise Refusal('bad_input', '%s is not in the artefacts and the commit could not be read: run actions/checkout '
                       'before this step so the artefacts directory is inside the git checkout, or send %s yourself'
                       % (NAME, NAME), path=NAME)
@@ -154,7 +161,14 @@ def complete(collected, profile, root, env, modes=None):
     decl = collected.files.get(DECLARATION)
     if decl is not None and _declared_stack(decl) is not None:
         doc['declaration_sha256'] = hashlib.sha256(bytes(decl)).hexdigest()
+    roots = None
+    if profile == NEXTJS_PROFILE and nextjs_collect.ROOT_RECORD in collected.files:
+        roots = json.loads(collected.files[nextjs_collect.ROOT_RECORD])
+        doc['nextjs_roots_sha256'] = nextjs_collect.roots_sha256(roots)
     collected.files[NAME] = (json.dumps(doc, indent=1, sort_keys=True) + '\n').encode('utf-8')
+    if roots is not None:
+        roots['manifest_sha256'] = hashlib.sha256(collected.files[NAME]).hexdigest()
+        collected.files[nextjs_collect.ROOT_RECORD] = json.dumps(roots, sort_keys=True).encode('utf-8')
     return doc
 
 # ------------------------------------------------------------------ issue #3128: the derived library-version record
@@ -336,19 +350,19 @@ REQUIREMENTS_DRAFT_BYTES = 1 << 20
 
 
 #: The framework library each identity stack's first-run draft needs pinned (remodel 3864)
-FRAMEWORK_LIBRARY = {'python/django': 'django', 'python/fastapi': 'fastapi'}
+FRAMEWORK_LIBRARIES = {'python/django': {'django'}, 'python/fastapi': {'fastapi', 'starlette'}}
 
 
-def requirement_files(top, env, stack):
+def requirement_files(top, env, stack, *, listing=None):
     """Issue #5778 (remodel 3864): {path: bytes} of the tracked requirements files (`requirements*.txt`,
     `requirements/<x>.txt`) that pin `stack`'s framework library (`django`, `fastapi`) with `==`, read through
     `checkout_path`, each within REQUIREMENTS_DRAFT_BYTES: what a Django or FastAPI first-run draft reads its
     lock_locators from. No other requirements file, and nothing for any other stack."""
-    library = FRAMEWORK_LIBRARY.get(stack)
-    if library is None:
+    libraries = FRAMEWORK_LIBRARIES.get(stack)
+    if libraries is None:
         return {}
     out = {}
-    for row in _ls_files(top, env).split(b'\0'):
+    for row in (listing if listing is not None else _ls_files(top, env)).split(b'\0'):
         meta, _tab, path = row.partition(b'\t')
         try:
             rel = path.decode('utf-8')
@@ -359,7 +373,7 @@ def requirement_files(top, env, stack):
                 (len(parts) == 1 and PIN_FILE.match(parts[0]))
                 or (len(parts) > 1 and parts[-2].lower() == 'requirements' and parts[-1].lower().endswith('.txt'))):
             continue
-        if library not in _requirement_pins(top, [rel], REQUIREMENTS_DRAFT_BYTES):
+        if not libraries.intersection(_requirement_pins(top, [rel], REQUIREMENTS_DRAFT_BYTES)):
             continue
         full = checkout_path(top, rel)
         if isinstance(full, Path):
@@ -367,14 +381,14 @@ def requirement_files(top, env, stack):
     return out
 
 
-def draft_dependency_files(top, env, cap=REQUIREMENTS_DRAFT_BYTES):
+def draft_dependency_files(top, env, cap=REQUIREMENTS_DRAFT_BYTES, *, listing=None):
     """Issue #5816: {path: bytes} of the dependency files a Flask first-run draft reads, the set setup selects
     (#5780/#5800): the tracked dependency files (`is_dependency_file`: requirements*.txt / *.in, constraints*.txt,
     .txt / .in under a `requirements/` directory, pyproject.toml) and the files their -r / -c lines include
     (`_dependency_paths`), each a tracked regular file read through `checkout_path` within `cap`. Lock files
     (LOCK_PIN_FILE: Pipfile.lock, poetry.lock, uv.lock, pdm.lock) stay in the runner: the draft does not need them."""
     pool = {}
-    for row in _ls_files(top, env).split(b'\0'):
+    for row in (listing if listing is not None else _ls_files(top, env)).split(b'\0'):
         meta, _tab, path = row.partition(b'\t')
         try:
             rel = path.decode('utf-8')
@@ -436,12 +450,12 @@ def gin_module_names(files):
     return tuple(sorted(n for n, d in files.items() if is_own_go_module(n) and requires_gin(d)))
 
 
-def gin_modules(top, env, cap=REQUIREMENTS_DRAFT_BYTES):
+def gin_modules(top, env, cap=REQUIREMENTS_DRAFT_BYTES, *, listing=None):
     """Issue #7474: the tracked go.mod files of the checkout at `top` that require gin (`requires_gin`), sorted, each a
     regular file read through `checkout_path` within `cap`; a go.mod under a vendored, testdata or virtual-environment
     directory is not read. () when the checkout cannot be listed: main's reading then holds."""
     try:
-        listing = _ls_files(top, env)
+        listing = listing if listing is not None else _ls_files(top, env)
     except Refusal:
         return ()
     out = []
@@ -473,7 +487,7 @@ def depends_on_express(data):
     """Issue #7434: whether package.json bytes parse to a JSON object whose `dependencies` or `devDependencies` object
     names EXPRESS_PACKAGE. Anything else, invalid JSON included, is False."""
     try:
-        doc = json.loads(bytes(data).decode('utf-8', 'replace'))
+        doc = json.loads(bytes(data).decode('utf-8'))
     except (ValueError, RecursionError):   # a nesting too deep to parse is no dependency list
         return False
     if not isinstance(doc, dict):
@@ -482,40 +496,137 @@ def depends_on_express(data):
 
 
 def is_own_package_json(rel):
-    """Issue #7434: `rel` names a package.json that is not under a vendored, testdata, node_modules or
-    virtual-environment directory (GO_MODULE_SKIP)."""
+    """Whether this is a package.json in the Express collector's allowed source tree."""
+    return withhold.express_repository_kind(rel) == 'package' and posixpath.basename(rel) == 'package.json'
+
+
+def _express_entries(top, env, *, require_complete=False, listing=None):
+    """Index entries with allowed paths, before any filesystem read of a candidate."""
+    for row in (listing if listing is not None else _ls_files(top, env)).split(b'\0'):
+        if not row:
+            continue
+        meta, _, raw_path = row.partition(b'\t')
+        rel = os.fsdecode(raw_path)
+        if require_complete and withhold.express_inventory_omission(rel):
+            raise Refusal('bad_input', 'the Express source inventory is incomplete because a source or package '
+                          'path was withheld; nothing was sent')
+        if withhold.express_path_allowed(rel):
+            mode, _, stage = meta.split()
+            yield rel, mode, stage
+
+
+def checkout_file_bytes(top, rel, cap, *, prefix=False, skip_leaf_link=False, with_mode=False):
+    """Open each checkout-relative component from its parent descriptor, then read a stable regular file.
+    An open root directory descriptor anchors every component to the same checkout. With with_mode, return
+    (data, Git mode) from the same file descriptor. An absent component returns None.
+    The PostgreSQL reader requests a cap-plus-one prefix so its existing
+    size check can distinguish an oversized file. Only its observed-intent path passes over a linked leaf."""
     parts = rel.split('/')
-    return parts[-1] == 'package.json' and not any(p in GO_MODULE_SKIP for p in parts[:-1])
-
-
-def express_packages(top, env, cap=REQUIREMENTS_DRAFT_BYTES):
-    """Issue #7434: the tracked package.json files of the checkout at `top` that depend on express
-    (`depends_on_express`), sorted, each a regular file read through `checkout_path` within `cap`; a package.json under
-    a vendored, testdata, node_modules or virtual-environment directory is not read. () when the checkout cannot be
-    listed: main's reading then holds."""
+    if any(part in ('', '.', '..') or '\\' in part or '\x00' in part for part in parts):
+        raise Refusal('bad_input', 'invalid checkout-relative file name', path=rel)
+    directory_flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+    component = None
+    at_leaf = False
+    opened = False
     try:
-        listing = _ls_files(top, env)
+        parent = os.dup(top) if isinstance(top, int) else os.open(os.path.realpath(top), directory_flags)
+        try:
+            for component in parts[:-1]:
+                child = os.open(component, directory_flags, dir_fd=parent)
+                os.close(parent)
+                parent = child
+            component = parts[-1]
+            at_leaf = True
+            leaf = os.open(component, flags, dir_fd=parent)
+            opened = True
+            try:
+                before = os.fstat(leaf)
+                if not stat.S_ISREG(before.st_mode):
+                    raise Refusal('bad_input', '%s is a link or not a regular file' % rel, path=rel)
+                if before.st_size > cap and not prefix:
+                    raise Refusal('oversize_input', '%s exceeds its %d-byte limit' % (rel, cap), path=rel)
+                with os.fdopen(leaf, 'rb', closefd=False) as source:
+                    data = source.read(cap + 1)
+                after = os.fstat(leaf)
+            finally:
+                os.close(leaf)
+        finally:
+            os.close(parent)
+    except FileNotFoundError:
+        if opened:
+            raise Refusal('bad_input', '%s could not be read' % rel, path=rel) from None
+        return None
+    except OSError as exc:
+        if exc.errno in (errno.ELOOP, errno.ENOTDIR, errno.EISDIR):
+            if skip_leaf_link and at_leaf and exc.errno == errno.ELOOP:
+                return None
+            raise Refusal('bad_input', '%s is a link or not a regular file' % rel,
+                          path=rel, component=component) from None
+        raise Refusal('bad_input', '%s could not be read' % rel, path=rel) from None
+    if (len(data) != min(before.st_size, cap + 1) or before.st_size != after.st_size
+            or before.st_mtime_ns != after.st_mtime_ns or before.st_ctime_ns != after.st_ctime_ns):
+        raise Refusal('bad_input', '%s changed during collection' % rel, path=rel)
+    if with_mode:
+        return data, ('100755' if before.st_mode & stat.S_IXUSR else '100644')
+    return data
+
+
+def _express_read(top, rel, cap):
+    data = checkout_file_bytes(top, rel, cap)
+    if data is None:
+        raise Refusal('bad_input', 'the selected Express input is missing', path=rel)
+    return data
+
+
+def express_packages(top, env, cap=REQUIREMENTS_DRAFT_BYTES, *, listing=None):
+    """Tracked own regular package.json files which name Express, read only for local detection."""
+    out = []
+    try:
+        for rel, mode, stage in _express_entries(top, env, listing=listing):
+            if not is_own_package_json(rel) or mode not in (b'100644', b'100755') or stage != b'0':
+                continue
+            try:
+                data = _express_read(top, rel, cap)
+            except Refusal:
+                continue
+            if depends_on_express(data):
+                out.append(rel)
     except Refusal:
         return ()
-    out = []
-    for row in listing.split(b'\0'):
-        meta, _tab, path = row.partition(b'\t')
-        try:
-            rel = path.decode('utf-8')
-        except UnicodeDecodeError:
-            continue
-        if not is_own_package_json(rel) or meta.split(b' ', 1)[0] not in (b'100644', b'100755'):
-            continue
-        full = checkout_path(top, rel)
-        if not isinstance(full, Path):
-            continue
-        try:
-            st = os.lstat(full)
-        except OSError:
-            continue
-        if stat.S_ISREG(st.st_mode) and st.st_size <= cap and depends_on_express(full.read_bytes()):
-            out.append(rel)
     return tuple(sorted(out))
+
+
+def has_express_sources(top, env, packages=()):
+    """Whether an eligible tracked JS/TS implementation exists under an Express package root."""
+    roots = {posixpath.dirname(path) for path in packages} or {''}
+    try:
+        for rel, mode, stage in _express_entries(top, env):
+            if (rel.endswith(withhold.EXPRESS_SOURCE_SUFFIXES) and not rel.endswith(('.d.ts', '.d.mts', '.d.cts'))
+                    and mode in (b'100644', b'100755') and stage == b'0'
+                    and any(not root or rel.startswith(root + '/') for root in roots)
+                    and isinstance(checkout_path(top, rel), Path)):
+                return True
+    except Refusal:
+        return False
+    return False
+
+
+def python_app_candidates(top, env):
+    """Bounded local-only Python candidates for the competing-framework first-run check."""
+    result, total = {}, 0
+    try:
+        for rel, mode, stage in _express_entries(top, env):
+            if not rel.endswith('.py') or _skipped(rel):
+                continue
+            if mode not in (b'100644', b'100755') or stage != b'0' or len(result) >= 1024:
+                return None
+            data = _express_read(top, rel, min(REQUIREMENTS_DRAFT_BYTES, 8 * REQUIREMENTS_DRAFT_BYTES - total))
+            total += len(data)
+            result[rel] = data
+    except Refusal:
+        return None
+    return result
 
 
 def add_declared_pins(collected, top, doc, env, limits, modes, allow):
@@ -525,7 +636,15 @@ def add_declared_pins(collected, top, doc, env, limits, modes, allow):
     the per-file limit stays in the runner; the allow-list applies). Returns the paths added."""
     from serve import bundle
     send = lock_choice(top, doc, send_lock_files(env), limits.file_bytes)[0]
-    if not send:
+    raw_stack = doc.get('stack') if isinstance(doc, dict) and doc.get('schema') == IDENTITY_SCHEMA else None
+    python_stack = raw_stack is None or (isinstance(raw_stack, str) and raw_stack.startswith('python/'))
+    extra_places = looked_places({} if doc is None else doc)[1:] if python_stack else []
+    collected.files.pop(LOOKED_RECORD, None)
+    encoded = _collection_size(collected.files)
+    extra_interp = {p + '/' + k for p in extra_places for k in LOOKED_PLACE_KINDS}
+    if not send and not extra_interp:
+        if python_stack:
+            _refresh_looked(collected, top, doc, limits, encoded)
         return []
     tracked = {}
     for row in _ls_files(top, env).split(b'\0'):
@@ -535,7 +654,8 @@ def add_declared_pins(collected, top, doc, env, limits, modes, allow):
         except UnicodeDecodeError:
             continue
     added = []
-    for rel in sorted(send):
+    for rel in sorted(set(send) | extra_interp):
+        is_pin = rel in send
         name = PREFIX + rel
         if name in collected.files or tracked.get(rel) not in ('100644', '100755'):
             continue
@@ -554,11 +674,24 @@ def add_declared_pins(collected, top, doc, env, limits, modes, allow):
             st = os.lstat(full)
         except OSError:
             continue
-        if not stat.S_ISREG(st.st_mode) or st.st_size > limits.file_bytes:
+        if (not stat.S_ISREG(st.st_mode) or st.st_size > limits.file_bytes
+                or encoded + _encoded(name, st.st_size) > limits.body_bytes):
             continue
-        collected.files[name] = full.read_bytes()
+        try:
+            with full.open('rb') as source:
+                data = source.read(limits.file_bytes + 1)
+        except OSError:
+            continue
+        cost = _encoded(name, len(data))
+        if len(data) > limits.file_bytes or encoded + cost > limits.body_bytes:
+            continue
+        encoded += cost
+        collected.files[name] = data
         modes[rel] = tracked[rel]
-        added.append(rel)
+        if is_pin:
+            added.append(rel)
+    if python_stack:
+        _refresh_looked(collected, top, doc, limits, encoded)
     collected.ignored.sort()
     return added
 
@@ -949,6 +1082,261 @@ def library_versions_bytes(record):
 ABSENT = 'absent'
 
 
+
+LOOKED_RECORD = 'raw/LOOKED.json'
+LOOKED_SCHEMA = 'assure-core.looked/v1'
+LOOKED_MAX_BYTES = 65536
+LOOKED_TOP = '.'
+LOOKED_ALL_DEPTHS = '**'
+LOOKED_PLACE_KINDS = (
+    '.python-version',
+    'runtime.txt',
+    '.tool-versions',
+    'Pipfile',
+    'pyproject.toml',
+    'setup.cfg',
+    'setup.py',
+)
+LOOKED_CONTAINER_KINDS = (
+    'Dockerfile',
+    'Dockerfile.*',
+    'Containerfile',
+)
+LOOKED_RESERVED_PLACES = frozenset(('**', 'app roots, not handed'))
+_LOOKED_SENTENCE_MAX = 1024
+
+
+def looked_container_kind(name):
+    """The container interpreter-file kind of basename `name`, or None. Matches kernel interpreter_files.rs."""
+    if name == 'Dockerfile':
+        return 'Dockerfile'
+    if name == 'Containerfile':
+        return 'Containerfile'
+    if (name.startswith('Dockerfile.') and len(name) > len('Dockerfile.')) or (
+            name.endswith('.Dockerfile') and len(name) > len('.Dockerfile')):
+        return 'Dockerfile.*'
+    return None
+
+
+def _looked_is_utf8(text):
+    try:
+        text.encode('utf-8')
+        return True
+    except UnicodeEncodeError:
+        return False
+
+
+def _looked_collision_name(name):
+    """Return the UTF-8 spelling left if undecodable code units were discarded."""
+    return name.encode('utf-8', 'ignore').decode('utf-8')
+
+
+def _looked_observed_container_kinds(name):
+    kinds = {looked_container_kind(name)}
+    if not _looked_is_utf8(name):
+        parts = re.split(r'[\ud800-\udfff]', name)
+        kinds.add(looked_container_kind(''.join(parts)))
+        # A damaged suffix after the Dockerfile prefix can also hide the wildcard boundary.
+        if ''.join(parts[:-1]).startswith('Dockerfile'):
+            kinds.add('Dockerfile.*')
+    kinds.discard(None)
+    return kinds
+
+
+def _looked_is_sentence(text):
+    try:
+        raw = text.encode('utf-8')
+    except UnicodeEncodeError:
+        return False
+    return 0 < len(raw) <= _LOOKED_SENTENCE_MAX and all(0x20 <= b <= 0x7E for b in raw) and any(b != 0x20 for b in raw)
+
+
+def looked_places(doc):
+    """Ordered unique places ('.' first, then each app_roots entry) for assure-core.looked/v1.
+    Refuses reserved places ('**', 'app roots, not handed') with bad_input."""
+    if not isinstance(doc, dict):
+        raise Refusal('bad_input', 'declaration is not an object', field='app_roots')
+    places = [LOOKED_TOP]
+    roots = doc.get('app_roots')
+    if roots is None:
+        return places
+    if not isinstance(roots, list):
+        raise Refusal('bad_input', 'app_roots must be a list of strings', field='app_roots')
+    for item in roots:
+        if not isinstance(item, str):
+            raise Refusal('bad_input', 'app_roots must be a list of strings', field='app_roots')
+        place = item.strip('/') or LOOKED_TOP
+        if (not _looked_is_sentence(place) or place in LOOKED_RESERVED_PLACES or '\\' in place
+                or place != LOOKED_TOP and any(part in ('', '.', '..') for part in place.split('/'))):
+            raise Refusal('bad_input', 'app_roots contains an invalid observation place', field='app_roots')
+        if place not in places:
+            places.append(place)
+    return places
+
+
+def _looked_file_readable(path):
+    try:
+        with open(path, 'rb') as fh:
+            fh.read(1)
+        return True
+    except OSError:
+        return False
+
+
+def _inspect_looked_place(top, place, sent_rels, damaged_rels):
+    all_not_looked = {k: 'not_looked_for' for k in LOOKED_PLACE_KINDS}
+    cur = Path(top)
+    if place != LOOKED_TOP:
+        parts = place.split('/')
+        if '__pycache__' in parts:
+            return all_not_looked
+        for part in parts:
+            nxt = cur / part
+            try:
+                with os.scandir(cur) as parent:
+                    if any(not _looked_is_utf8(e.name) and _looked_collision_name(e.name) == part for e in parent):
+                        return all_not_looked
+                st = os.lstat(nxt)
+            except OSError:
+                return all_not_looked
+            if not stat.S_ISDIR(st.st_mode):
+                return all_not_looked
+            cur = nxt
+    try:
+        entries = list(os.scandir(cur))
+    except OSError:
+        return all_not_looked
+    by_name = {}
+    collisions = set()
+    for ent in entries:
+        if _looked_is_utf8(ent.name):
+            by_name[ent.name] = ent
+        else:
+            collisions.add(_looked_collision_name(ent.name))
+    out = {}
+    for kind in LOOKED_PLACE_KINDS:
+        rel_posix = kind if place == LOOKED_TOP else (place + '/' + kind)
+        if kind in collisions or rel_posix in damaged_rels:
+            out[kind] = 'not_looked_for'
+            continue
+        ent = by_name.get(kind)
+        if ent is None:
+            out[kind] = 'not_looked_for' if rel_posix in sent_rels else 'absent'
+            continue
+        try:
+            st = os.lstat(ent.path)
+        except OSError:
+            out[kind] = 'not_looked_for'
+            continue
+        if not stat.S_ISREG(st.st_mode) or not _looked_file_readable(ent.path):
+            out[kind] = 'not_looked_for'
+            continue
+        out[kind] = 'sent' if rel_posix in sent_rels else 'not_looked_for'
+    return out
+
+
+def _inspect_looked_containers(top, sent_rels):
+    walk_incomplete = False
+    seen_sent = {k: False for k in LOOKED_CONTAINER_KINDS}
+    seen_unsent = {k: False for k in LOOKED_CONTAINER_KINDS}
+    confirmed_sent_rels = set()
+    stack = [(Path(top), (), False)]
+    while stack:
+        cur_dir, rel_parts, under_pycache = stack.pop()
+        try:
+            entries = sorted(os.scandir(cur_dir), key=lambda e: os.fsencode(e.name))
+        except OSError:
+            walk_incomplete = True
+            continue
+        for ent in entries:
+            name = ent.name
+            if not rel_parts and name == '.git':
+                continue
+            if not _looked_is_utf8(name):
+                for kind in _looked_observed_container_kinds(name):
+                    seen_unsent[kind] = True
+                try:
+                    st = os.lstat(ent.path)
+                    if stat.S_ISDIR(st.st_mode) or stat.S_ISLNK(st.st_mode):
+                        walk_incomplete = True
+                except OSError:
+                    walk_incomplete = True
+                continue
+            try:
+                st = os.lstat(ent.path)
+            except OSError:
+                walk_incomplete = True
+                continue
+            ck = looked_container_kind(name)
+            if stat.S_ISLNK(st.st_mode):
+                if ck is not None:
+                    seen_unsent[ck] = True
+                try:
+                    target_st = os.stat(ent.path)
+                    if not stat.S_ISREG(target_st.st_mode):
+                        walk_incomplete = True
+                except OSError:
+                    walk_incomplete = True
+                continue
+            if stat.S_ISDIR(st.st_mode):
+                if ck is not None:
+                    seen_unsent[ck] = True
+                stack.append((Path(ent.path), rel_parts + (name,), under_pycache or name == '__pycache__'))
+                continue
+            if not stat.S_ISREG(st.st_mode):
+                if ck is not None:
+                    seen_unsent[ck] = True
+                continue
+            if ck is None:
+                continue
+            rel_posix = '/'.join(rel_parts + (name,))
+            if under_pycache or not _looked_file_readable(ent.path) or rel_posix not in sent_rels:
+                seen_unsent[ck] = True
+            else:
+                seen_sent[ck] = True
+                confirmed_sent_rels.add(rel_posix)
+    for rel in sent_rels:
+        if rel not in confirmed_sent_rels:
+            for ck in _looked_observed_container_kinds(posixpath.basename(rel)):
+                seen_unsent[ck] = True
+    out = {}
+    for ck in LOOKED_CONTAINER_KINDS:
+        if walk_incomplete or seen_unsent[ck]:
+            out[ck] = 'not_looked_for'
+        elif seen_sent[ck]:
+            out[ck] = 'sent'
+        else:
+            out[ck] = 'absent'
+    return out
+
+
+def looked_record(top, doc, sent_rels):
+    """Build an assure-core.looked/v1 record by inspecting the whole checkout at `top` against `sent_rels`.
+    True-or-silent (LR2): never writes 'absent' unless the place or whole checkout was inspected cleanly."""
+    sent = set(sent_rels)
+    damaged = {_looked_collision_name(rel) for rel in sent if not _looked_is_utf8(rel)}
+    places_out = []
+    for place in looked_places({} if doc is None else doc):
+        places_out.append({'place': place, 'kinds': _inspect_looked_place(top, place, sent, damaged)})
+    places_out.append({'place': LOOKED_ALL_DEPTHS, 'kinds': _inspect_looked_containers(top, sent)})
+    return {'schema': LOOKED_SCHEMA, 'places': places_out}
+
+
+def looked_record_bytes(record):
+    """Canonical UTF-8 JSON bytes for raw/LOOKED.json."""
+    return (json.dumps(record, indent=2, ensure_ascii=False) + '\n').encode('utf-8')
+
+def _collection_size(files):
+    return REQUEST_OVERHEAD + sum(_encoded(name, len(data)) for name, data in files.items())
+
+
+def _refresh_looked(collected, top, doc, limits, encoded):
+    sent = {name[len(PREFIX):] for name in collected.files if name.startswith(PREFIX)}
+    data = looked_record_bytes(looked_record(top, doc, sent))
+    if len(data) <= min(LOOKED_MAX_BYTES, limits.file_bytes) and encoded + _encoded(LOOKED_RECORD, len(data)) <= limits.body_bytes:
+        collected.files[LOOKED_RECORD] = data
+
+
 def checkout_path(top, rel):
     """Issue #5736 (with #5727's codex-journey 3272): the path to open tracked file `rel` at, never through a link and
     never outside the checkout. Every component under the resolved checkout root is lstat'ed: none may be a link (the
@@ -977,15 +1365,12 @@ def checkout_path(top, rel):
 def _declaration(top, cap):
     """The checkout's `.assure/declaration.json` under `top` as a JSON object; None when absent, a link, over `cap`
     bytes or not a JSON object."""
-    path = checkout_path(top, CHECKOUT_DECLARATION)      # issue #5736: never through a linked `.assure`
-    if not isinstance(path, Path):
-        return None
     try:
-        st = os.lstat(path)
-        if not stat.S_ISREG(st.st_mode) or st.st_size > cap:
+        data = checkout_file_bytes(top, CHECKOUT_DECLARATION, cap)
+        if data is None:
             return None
-        doc = json.loads(path.read_bytes().decode('utf-8'))
-    except (OSError, ValueError):
+        doc = json.loads(data.decode('utf-8'))
+    except (Refusal, ValueError):
         return None
     return doc if isinstance(doc, dict) else None
 
@@ -1259,13 +1644,13 @@ def _root_entries(value, dirs):
     return out
 
 
-def _suggested_roots(top, doc, env, cap):
+def _suggested_roots(top, doc, env, cap, *, listing=None):
     """`detail.suggested_app_roots`: the tracked directories holding the declared framework's app object, as
     `app_subset_roots` finds them (its one root, else the directory of each module creating an app object), read only
     from the tracked Python files `from_checkout` lists; with the checkout's tracked directories. [] when the
     declaration names another stack than Flask's, or none is found; never sent."""
     try:
-        listing = _ls_files(top, env)
+        listing = listing if listing is not None else _ls_files(top, env)
     except Refusal:
         return [], set()
     rels = []
@@ -1282,7 +1667,7 @@ def _suggested_roots(top, doc, env, cap):
     return [r for r in found if r in dirs], dirs
 
 
-def unusable_roots(doc, top=None, env=None, cap=None):
+def unusable_roots(doc, top=None, env=None, cap=None, *, listing=None):
     """Issue #3925 (remodel 36131 MEDIUM-1; the Director's option A): Refusal('bad_input') when a declaration object
     has an `app_roots` key that yields no usable root (`_roots` None: not a non-empty list of strings, a `.` root, or
     only roots outside the checkout), naming the value and the accepted shape; None otherwise. Such a key never widens
@@ -1292,7 +1677,7 @@ def unusable_roots(doc, top=None, env=None, cap=None):
     `top`; [] without it)."""
     if doc is None or 'app_roots' not in doc or _roots(doc['app_roots']) is not None:
         return None
-    suggested, dirs = _suggested_roots(top, doc, env or {}, cap) if top is not None else ([], None)
+    suggested, dirs = _suggested_roots(top, doc, env or {}, cap, listing=listing) if top is not None else ([], None)
     shown = json.dumps(doc['app_roots'])
     shown = shown if len(shown) <= _SHOWN else shown[:_SHOWN] + '...'
     return Refusal('bad_input', '%s names app_roots %s, which names no usable folder; app_roots must be %s. Nothing '
@@ -1383,7 +1768,60 @@ def _declared_stack(data):
 _UNSET = object()
 
 
-def from_checkout(top, allow, limits, env, bound=_UNSET):
+def nextjs_present(top):
+    package = checkout_file_bytes(top, 'package.json', REQUIREMENTS_DRAFT_BYTES)
+    return nextjs_collect.uses_next(package) and bool(nextjs_collect.inventory(top, routes_only=True))
+
+
+def nextjs_checkout(top, allow, limits, env):
+    from serve import bundle
+    out, modes, encoded = bundle.Collected(), {}, REQUEST_OVERHEAD
+    roots = nextjs_collect.observed_roots(top)
+    for rel in nextjs_collect.inventory(top):
+        name = bundle.check_name(PREFIX + rel, allow)
+        rule = next(rule for rule in allow.optional if rule.matches(name))
+        item = checkout_file_bytes(top, rel, bundle.rule_cap(rule, limits), with_mode=True)
+        if item is None:
+            raise Refusal('bad_input', 'a Next.js input disappeared during collection')
+        data, mode = item
+        encoded += _encoded(name, len(data))
+        if len(modes) + 4 > limits.files or encoded > limits.body_bytes:
+            raise Refusal('oversize_input', 'the Next.js checkout exceeds the submission bound')
+        withhold.check_express_file(name, data, nextjs_collect.repository_kind)
+        out.files[name] = data
+        modes[rel] = mode
+    if nextjs_collect.observed_roots(top) != roots:
+        raise Refusal('bad_input', 'the Next.js app directories changed during collection')
+    out.files[nextjs_collect.ROOT_RECORD] = json.dumps(roots, sort_keys=True).encode('utf-8')
+    return out, modes
+
+
+def express_checkout(top, allow, limits, env, *, listing=None):
+    """Collect tracked Express source and npm metadata with bounds and confidentiality checks."""
+    from serve import bundle
+
+    out, modes, encoded = bundle.Collected(), {}, REQUEST_OVERHEAD
+    for rel, mode, stage in _express_entries(top, env, require_complete=True, listing=listing):
+        if withhold.express_repository_kind(rel) is None:
+            continue
+        name = bundle.check_name(PREFIX + rel, allow)
+        if mode not in (b'100644', b'100755') or stage != b'0':
+            raise Refusal('bad_input', 'the selected Express input is linked or conflicted in the index', path=name)
+        if len(modes) + 3 > limits.files:
+            raise Refusal('oversize_input', 'the selected Express files exceed the profile file-count limit')
+        rule = next(rule for rule in tuple(allow.required) + tuple(allow.optional) if rule.matches(name))
+        data = _express_read(top, rel, bundle.rule_cap(rule, limits))
+        encoded += _encoded(name, len(data))
+        if encoded > limits.body_bytes:
+            raise Refusal('oversize_input', 'the selected Express files exceed the encoded request limit',
+                          measure='total')
+        withhold.check_express_file(name, data)
+        out.files[name] = data
+        modes[rel] = mode.decode('ascii')
+    return out, modes
+
+
+def from_checkout(top, allow, limits, env, bound=_UNSET, *, declaration=_UNSET, inspect_looked=True, listing=None):
     """serve-102 (DD-156 item 3, one step): the repository read from the checkout itself, when profile python-auth is
     given neither artefacts nor a connection. Every tracked regular file at HEAD's index (`git ls-files -s -z`, read
     only) that is Python source or requirements.md becomes `raw/repository/<path>`; other tracked files are not read.
@@ -1396,12 +1834,13 @@ def from_checkout(top, allow, limits, env, bound=_UNSET):
     with `app_roots`, the kept modules are parsed first for config loaded by name (`Bound.config_loads`).
     Returns (bundle.Collected, {path: git mode}). A name the profile does not admit is listed in `ignored`."""
     from serve import bundle
+    doc = _declaration(top, limits.file_bytes) if declaration is _UNSET else declaration
     if bound is _UNSET:
-        refused = unusable_roots(_declaration(top, limits.file_bytes), top, env, limits.file_bytes)   # #3925: first
+        refused = unusable_roots(doc, top, env, limits.file_bytes, listing=listing)   # #3925: first
         if refused is not None:
             raise refused
-    listing = _ls_files(top, env)
-    bound = send_bound(top, limits.file_bytes) if bound is _UNSET else bound
+    listing = listing if listing is not None else _ls_files(top, env)
+    bound = bound_of(doc) if bound is _UNSET else bound
     roots = bound.roots if bound is not None else None
     if bound is not None:
         tracked = []
@@ -1413,11 +1852,13 @@ def from_checkout(top, allow, limits, env, bound=_UNSET):
         bound.resolve(tracked).config_loads(top, tracked, limits.file_bytes)
         while bound.follow_imports and bound.imports(top, tracked, limits.file_bytes):
             bound.config_loads(top, tracked, limits.file_bytes)
-    out, modes, chosen, encoded, locks = bundle.Collected(), {}, [], REQUEST_OVERHEAD, []
-    doc = _declaration(top, limits.file_bytes)
+    out, modes, chosen, interp_chosen, encoded, locks = bundle.Collected(), {}, [], [], REQUEST_OVERHEAD, []
     pins = lock_choice(top, doc, send_lock_files(env), limits.file_bytes)[0]   # #5727
-    stack = doc.get('stack') if doc is not None and doc.get('schema') == IDENTITY_SCHEMA else None
-    stack = stack if isinstance(stack, str) and stack in GO_LIBRARY_PACKAGES else None   # issue #7714
+    raw_stack = doc.get('stack') if doc is not None and doc.get('schema') == IDENTITY_SCHEMA else None
+    stack = raw_stack if isinstance(raw_stack, str) and raw_stack in GO_LIBRARY_PACKAGES else None   # issue #7714
+    python_stack = raw_stack is None or (isinstance(raw_stack, str) and raw_stack.startswith('python/'))
+    lplaces = looked_places({} if doc is None else doc) if python_stack else []
+    place_rels = {(k if p == LOOKED_TOP else p + '/' + k) for p in lplaces for k in LOOKED_PLACE_KINDS}
     for row in listing.split(b'\0'):
         if not row:
             continue
@@ -1432,9 +1873,12 @@ def from_checkout(top, allow, limits, env, bound=_UNSET):
         elif stack and mode in ('100644', '100755') and posixpath.basename(rel) in (GO_MOD, GO_SUM):
             locks.append(rel)                    # issue #7714: a go/gin declaration's go.mod / go.sum, read here, never sent
         pin = mode in ('100644', '100755') and rel in pins
-        if not pin and (mode not in ('100644', '100755') or not (rel.endswith('.py') or rel == 'requirements.md')):
-            continue
-        if not pin and bound is not None and not bound.keeps(rel):
+        req_src = mode in ('100644', '100755') and (rel.endswith('.py') or rel == 'requirements.md')
+        req_kept = pin or (req_src and (bound is None or bound.keeps(rel)))
+        interp_only = (not req_kept and python_stack and mode in ('100644', '100755')
+                       and '__pycache__' not in rel.split('/')
+                       and (rel in place_rels or looked_container_kind(posixpath.basename(rel)) is not None))
+        if not req_kept and not interp_only:
             continue
         name = PREFIX + rel
         try:
@@ -1455,15 +1899,18 @@ def from_checkout(top, allow, limits, env, bound=_UNSET):
         if not stat.S_ISREG(st.st_mode):
             continue
         cap = limits.file_bytes
-        if pin and st.st_size > cap:
-            continue                             # issue #5727: the checker names the pin it could not read
+        if (pin or interp_only) and st.st_size > cap:
+            continue                             # #5727 / LOOKED-RECORD-1: oversize pin or interpreter file stays unsent
         if st.st_size > cap:
             raise Refusal('oversize_input', '%s is %d bytes; the limit is %d' % (name, st.st_size, cap))
-        chosen.append((name, rel, mode, full))
-        encoded += _encoded(name, st.st_size)
+        if interp_only:
+            interp_chosen.append((name, rel, mode, full, st.st_size))
+        else:
+            chosen.append((name, rel, mode, full))
+            encoded += _encoded(name, st.st_size)
     if encoded > limits.body_bytes:
         python = sum(1 for _n, rel, _m, _f in chosen if rel.endswith('.py'))
-        if roots is None and names_factory(_declaration(top, limits.file_bytes)):
+        if roots is None and names_factory(doc):
             # issue #4748: app_roots narrows nothing for a declared factory (`bound_of`), so it is not the next step
             raise Refusal('oversize_input', 'the checkout holds %d tracked Python files that encode to %d bytes; the '
                           'limit is %d bytes: %s names a factory in app_objects, so every tracked Python file is read '
@@ -1481,6 +1928,19 @@ def from_checkout(top, allow, limits, env, bound=_UNSET):
     for name, rel, mode, full in chosen:
         out.files[name] = full.read_bytes()
         modes[rel] = mode
+    for name, rel, mode, full, size in interp_chosen:
+        if name in out.files or encoded + _encoded(name, size) > limits.body_bytes:
+            continue
+        try:
+            with full.open('rb') as source:
+                data = source.read(limits.file_bytes + 1)
+        except OSError:
+            continue
+        if len(data) > limits.file_bytes or encoded + _encoded(name, len(data)) > limits.body_bytes:
+            continue
+        out.files[name] = data
+        modes[rel] = mode
+        encoded += _encoded(name, len(data))
     read = {}
     for rel in locks:
         full = checkout_path(top, rel)           # issue #5736: the derived record reads no file through a link
@@ -1495,9 +1955,19 @@ def from_checkout(top, allow, limits, env, bound=_UNSET):
     record = library_versions(read, stack=stack)
     if record:
         out.files[LIBRARY_VERSIONS] = library_versions_bytes(record)
+    if python_stack and inspect_looked:
+        _refresh_looked(out, top, doc, limits, _collection_size(out.files))
     out.ignored.sort()
     return out, modes
 
+
+
+def snapshot_listing(entries):
+    """Build the index-shaped listing for a trusted snapshot of regular files and modes."""
+    rows = []
+    for rel, (data, mode) in sorted(entries.items(), key=lambda item: os.fsencode(item[0])):
+        rows.append(f'{mode} {git_blob_id(data)} 0\t'.encode('ascii') + os.fsencode(rel) + b'\0')
+    return b''.join(rows)
 
 
 def _ls_files(top, env):
@@ -1620,7 +2090,7 @@ def app_subset_roots(top, tracked, cap):
     return roots, candidates
 
 
-def checkout_for_plan(top, allow, limits, env, *, draft):
+def checkout_for_plan(top, allow, limits, env, *, draft, declaration=_UNSET):
     """The plan's app subset (the Director, 19 Oct 2026; #4907, final round). `from_checkout` under `limits` (the
     plan's, as `GET /v1/profiles` publishes them), returning (collected, modes, None). When that read is over the
     limit and the checkout's declaration names no `app_roots` (a first run has none), the app subset is computed in
@@ -1637,13 +2107,14 @@ def checkout_for_plan(top, allow, limits, env, *, draft):
     own subset still over the limit (`from_checkout`'s refusal naming the roots, `app_subset: over`). Issue #4748:
     for a declared factory (`factory` in the detail) app_roots narrows nothing, so none of these names it as a step:
     the subset over the limit keeps the wide read's factory reason, and the Action's sentence leaves app_roots out."""
+    doc = _declaration(top, limits.file_bytes) if declaration is _UNSET else declaration
     try:
-        collected, modes = from_checkout(top, allow, limits, env)
+        collected, modes = from_checkout(top, allow, limits, env, declaration=doc)
         return collected, modes, None
     except Refusal as e:
         first = e
         if (e.outcome != 'oversize_input' or e.detail.get('measure') != 'total'
-                or app_roots(top, limits.file_bytes) is not None):
+                or (doc is not None and _roots(doc.get('app_roots')) is not None)):
             raise
     tracked = _tracked_python(_ls_files(top, env))
     whole = 0
@@ -1668,7 +2139,7 @@ def checkout_for_plan(top, allow, limits, env, *, draft):
     bound = Bound(list(roots), [], set())
     bound.follow_imports = True
     try:
-        collected, modes = from_checkout(top, allow, limits, env, bound=bound)
+        collected, modes = from_checkout(top, allow, limits, env, bound=bound, declaration=doc)
     except Refusal as e:
         if e.outcome == 'oversize_input' and e.detail.get('measure') == 'total' and first.detail.get('factory'):
             # issue #4748: "narrow app_roots" narrows nothing for a declared factory; keep the wide read's reason

@@ -17,7 +17,7 @@ What the customer gets: more of their promises formally checked, on this reposit
 2. Write the fixture: 1 to 20 small text files, each at most 16384 bytes, that reproduce the shape and nothing else.
 3. Write the acceptance: the fixture's reading today (`refused` or `not_established`) and the reading the change should give (`holds`, or `disproven` when the fixture itself breaks the promise).
 4. Plant a defect: change the fixture so the promise breaks. With the change in place its reading must be `disproven`.
-5. Run the free check on the fixture where a profile applies (`POST /v1/checks`, or the Action in `mode: api`), and confirm the reading today matches `acceptance.before`.
+5. Run a check on the fixture where a profile applies (`POST /v1/checks`, or the Action in `mode: api`), and confirm the reading today matches `acceptance.before`.
 6. Write the change: describe the shape, obligation or method in words (the kind `description`), or write a patch to Assure's own files (the kind `patch`, a unified diff under `assure/`, `serve/`, `runner/`, `action/`, `hosted/`, `docs/`, `tests/` or `tools/`).
 7. Show the customer what will be sent: the fixture, the planted defect and the change. Then ask the question below, in plain words, and submit only on a yes. On anything else, stop and keep the files on this machine.
 
@@ -35,7 +35,7 @@ Submit this coverage to Assure? It improves the product and gets more of your co
 
 The answer is 202 with an `id`. `GET /v1/coverage/proposals/<id>` answers its status: `received`, `in_review` with the issue that tracks it, `accepted` with the release it lands in, or `declined` with a reason. Tell the customer the id and the status route.
 
-A `bad_input` refusal names the field; `detail.shapes` gives every key's form and `detail.example` one valid body. Fix the field and send again. The same body the same day is the same proposal, with `duplicate` true. Limits: the body is at most 262144 bytes; 20 new proposals per account per day.
+A `bad_input` refusal names the field; `detail.shapes` gives every key's form and `detail.example` one valid body. Fix the field and send again. The same body the same day is the same proposal, with `duplicate` true. Limits: the body is at most 262144 bytes, and the fixture and planted-defect files together at most 65536 bytes; 20 new proposals per account per day.
 
 Not yet: applying a verified proposal to the customer's account alone before it ships to everyone, verification on the server, and credits for a proposal that ships.
 

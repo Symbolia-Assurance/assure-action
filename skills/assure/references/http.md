@@ -35,12 +35,13 @@ A complete `manifest.json` for two endpoints:
       - name: Assure check
         uses: Symbolia-Assurance/assure-action@v0
         with:
+          api-url: https://api.openpremise.com
           api-key: ${{ secrets.ASSURE_API_KEY }}
           profile: http-observed-baseline
           artefacts: http-fixture
 ```
 
-If your repository admits only actions pinned to a commit SHA, pin a release instead: `git ls-remote https://github.com/Symbolia-Assurance/assure-action refs/tags/v0.1.N 'refs/tags/v0.1.N^{}'` prints the release's commit SHA (on the `^{}` line when the tag is annotated, else on its only line), and each release's notes print the line to copy. Write the `uses:` line as `Symbolia-Assurance/assure-action@<40-hex sha> # v0.1.N`, so the comment names the release the SHA belongs to, and move both together to a newer release.
+If your repository admits only actions pinned to a commit SHA, set `tag` to the release tag you selected. Then `git ls-remote https://github.com/Symbolia-Assurance/assure-action "refs/tags/$tag" "refs/tags/$tag^{}"` prints the release's commit SHA (on the `^{}` line when the tag is annotated, else on its only line), and each release's notes print the line to copy. Write the `uses:` line as `Symbolia-Assurance/assure-action@<40-hex sha> # <selected release tag>`, so the comment names the release the SHA belongs to, and move both together to a newer release.
 
 The inputs: `profile: http-observed-baseline`; `artefacts`, the folder above. `scope` is optional: a JSON file listing the endpoint ids to check, which must name exactly the manifest's ids (the Action stops before collecting otherwise). Leave `scope-binding` unset so the Action produces it: before collection it runs the identity producer and then the collector over your manifest, and sends their record as the scope binding with the endpoint tokens. `identity-key` stays `pipe`, its default: the Action makes a fresh key for each job and passes it on a pipe, so no key is an input, an environment variable or a file.
 
@@ -107,6 +108,7 @@ jobs:
         id: assure
         uses: Symbolia-Assurance/assure-action@v0
         with:
+          api-url: https://api.openpremise.com
           api-key: ${{ secrets.ASSURE_API_KEY }}
           profile: http-observed-baseline
           artefacts: http-fixture
@@ -131,7 +133,15 @@ Every reading summary carries the profile's three scope notes:
 - Evidence freshness and response authenticity are unverified; same-selection replay is not excluded.
 - Per-endpoint coverage qualifications are not displayed in this report.
 
-A full read of the two `https` endpoints above has the first line "green: 2 of 2 endpoints observed; 4 of 5 machines read, 1 refused; declared premises: 16; version pins: none; nothing disproven; established: 4 of 16; deviations: 3; vacuous: 4; not established: 5 — top action: declare response_headers in raw/HTTP-INTENT.json beside the collected files (docs/customer/VERDICTS.md); requirements.md cannot state an HTTP requirement in this release": the TLS machine (M2) is refused with "no usable observed machine premise", because a captured head carries no TLS session. That is a bound of the result, so the run exits 0. Its three entries say so: action "TLS is outside this profile (a captured head carries no TLS session); nothing to do", owner `symbolia`, needs "a live capture with TLS (issue #2181)"; they are the top action only when no other entry remains (issue #3222). For `http://` endpoints M2 reads vacuous and the first line is "green: 2 of 2 endpoints observed; 5 of 5 machines read; declared premises: 16; version pins: none; nothing disproven; established: 4 of 16; deviations: 2; vacuous: 8; not established: 2 — top action: declare response_headers in raw/HTTP-INTENT.json beside the collected files (docs/customer/VERDICTS.md); requirements.md cannot state an HTTP requirement in this release". A head that carries both `Content-Length` and `Transfer-Encoding` fails `HTTP-FRAMING-CL-TE`, and under the default `fail-on: fails` the job exits 1, red. Those two not-established rows are HTTP-RESPONSE-POLICY-ADEQUACY and HTTP-COOKIE-POLICY (HTTP-REDIRECT-POLICY reads vacuous: neither head redirects): an `HTTP-INTENT.json` you write beside `manifest.json` (issue #2381; its shape is in docs/customer/VERDICTS.md) is sent as `raw/HTTP-INTENT.json` and decides each row whose key it carries (`redirects`, `response_headers`, `cookies`) instead of reading it `needs_intent`.
+For a reproducible example, give each endpoint an `HTTP/1.1 200 OK` response head with only `Content-Length: 0`. With the HTTPS manifest above, the v0.2.0 native checker prints this first line:
+
+"green: 2 of 2 endpoints observed; 5 of 5 machines read; declared premises: none (observed profile); nothing disproven; established: 4 of 16; deviations: 3; not established: 9 — top action: a method is a later profile version"
+
+With the same heads and endpoints changed to `http` on port 80, the first line is:
+
+"green: 2 of 2 endpoints observed; 5 of 5 machines read; declared premises: none (observed profile); nothing disproven; established: 4 of 16; deviations: 2; not established: 10 — top action: a method is a later profile version"
+
+Both runs exit 0 under the default policy. "5 of 5 machines read" counts the machines the kernel reports reading. The captured response heads contain no TLS handshake. For both schemes, the rows for TLS 1.0 negotiation, TLS 1.1 negotiation and TLS session facts all report `missing_method` with reason `unit_not_built`. The verdict assigns all three to Symbolia with no requested action or additional input. These observations leave acceptance or rejection of TLS 1.0 and 1.1, the negotiated protocol and other session properties unestablished. Actual counts can change with the response headers. For example, a head carrying both `Content-Length` and `Transfer-Encoding` fails `HTTP-FRAMING-CL-TE` and exits 1 under `fail-on: fails`.
 
 `policy.reason` takes exactly one of these eight values, the serving core's closed list, in the source's order (the policy decides them in the order VERDICTS.md gives):
 
@@ -146,7 +156,7 @@ A full read of the two `https` endpoints above has the first line "green: 2 of 2
 
 A `fails` reading whose findings are all platform-owned keeps the colour red with exit 0 and `policy.reason` `platform_owned`: the disproof is someone else's to fix.
 
-Choose endpoints that answer HEAD with 2xx or 3xx. A 405 or 501 (HEAD not served) hides ten policy checks on that endpoint: HTTP-REDIRECT-POLICY, HTTP-STS-MULTIPLICITY, HTTP-STS-GRAMMAR, HTTP-RESPONSE-POLICY-ADEQUACY, HTTP-STS-PRESENT, HTTP-CACHE-NO-STORE, HTTP-NOSNIFF-PRESENT, HTTP-COOKIE-PAIR-SYNTAX, HTTP-COOKIE-POLICY and HTTP-NO-SET-COOKIE. Any other 4xx or 5xx, a 401 or a 404 included, hides six on that endpoint: HTTP-REDIRECT-POLICY, HTTP-STS-MULTIPLICITY, HTTP-STS-GRAMMAR, HTTP-RESPONSE-POLICY-ADEQUACY, HTTP-COOKIE-PAIR-SYNTAX and HTTP-COOKIE-POLICY; the four that read a response of any status, HTTP-STS-PRESENT, HTTP-CACHE-NO-STORE, HTTP-NOSNIFF-PRESENT and HTTP-NO-SET-COOKIE, still read its headers. The verdict's `warnings` names each endpoint whose answer left a check not observed for the run, with the checks it hid. No HTTP requirement can be stated in this release: a `requirements.md` sentence on this profile cannot hold. HTTP-RESPONSE-POLICY-ADEQUACY and HTTP-COOKIE-POLICY ask for the `HTTP-INTENT.json` key that decides each (issue #2381), and HTTP-REDIRECT-POLICY asks for `redirects` only when a collected Location is cross-origin, steps down from https to http, or its origin relation or downgrade was not observed (issue #7006: a same-origin redirect without a downgrade holds, and no redirect is vacuous, under every redirect intent the file admits); the other readings inform and ask nothing of you.
+Choose endpoints that answer HEAD with 2xx or 3xx. A 405 or 501 (HEAD not served) hides ten policy checks on that endpoint: HTTP-REDIRECT-POLICY, HTTP-STS-MULTIPLICITY, HTTP-STS-GRAMMAR, HTTP-RESPONSE-POLICY-ADEQUACY, HTTP-STS-PRESENT, HTTP-CACHE-NO-STORE, HTTP-NOSNIFF-PRESENT, HTTP-COOKIE-PAIR-SYNTAX, HTTP-COOKIE-POLICY and HTTP-NO-SET-COOKIE. Any other 4xx or 5xx, a 401 or a 404 included, hides six on that endpoint: HTTP-REDIRECT-POLICY, HTTP-STS-MULTIPLICITY, HTTP-STS-GRAMMAR, HTTP-RESPONSE-POLICY-ADEQUACY, HTTP-COOKIE-PAIR-SYNTAX and HTTP-COOKIE-POLICY; the four that read a response of any status, HTTP-STS-PRESENT, HTTP-CACHE-NO-STORE, HTTP-NOSNIFF-PRESENT and HTTP-NO-SET-COOKIE, still read its headers. The verdict's `warnings` names each endpoint whose answer left a check not observed for the run, with the checks it hid. No HTTP requirement can be stated in this release: a `requirements.md` sentence on this profile cannot hold. The current native examples record `missing_method` for HTTP-REDIRECT-POLICY, HTTP-RESPONSE-POLICY-ADEQUACY and HTTP-COOKIE-POLICY. The native cookie-pair syntax rule also reports `missing_method` for the sampled nameless cookie. The earlier checker reported a deviation. The Action accepts an `HTTP-INTENT.json` alongside `manifest.json` and sends it as `raw/HTTP-INTENT.json`. Historical tests exercise the earlier checker's use of the `redirects`, `response_headers` and `cookies` keys. The file format is documented in VERDICTS.md.
 
 The verdict's `observed_facts` holds, for each observed endpoint, the facts its readings used (the status code and the HSTS, CSP and cookie attributes, never a cookie value or a redirect URL), so you can explain a reading without collecting again.
 

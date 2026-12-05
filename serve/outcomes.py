@@ -11,6 +11,52 @@ from __future__ import annotations
 import re
 from types import MappingProxyType
 
+# Option A (the Director, 29 Nov 2026): Pro is prepaid credit bought by a one-time payment. No answer offers Pro, and no
+# payment link is read (serve/api.py `premium_payment_link`), until a served path turns that payment into check credit;
+# the ledger unit (BILL-LEDGER-1) turns this on in source. Every surface reads this one name, so one change moves all.
+PRO_CREDIT_ON_SALE = False
+# Paid formalisation (the rows a free method leaves not established for want of a method) runs from prepaid credit only
+# once the ledger's forwarded-work unit (PREPAID-CREDIT-STATE U7) lands; until then no line counts those rows as Pro's,
+# whatever PRO_CREDIT_ON_SALE says (serve/render.py `additional_checks_line`). U7 turns this on in source.
+PRO_FORMALISATION_FROM_CREDIT = False
+
+
+def pro_credit_on_sale():
+    """PRO_CREDIT_ON_SALE as it reads at this call. For a module that takes names from here and may add no import of
+    its own (serve/bundle.py: the Action bundle pins its import set), so it never fixes the switch at its import."""
+    return PRO_CREDIT_ON_SALE
+
+
+# The name an account on a retired monthly or usage row reads for its plan (serve/bundle.py, serve/render.py,
+# serve/api.py): the plans offered are Free, Pro and Enterprise, so an earlier plan is named by what it is.
+RETIRED_PLAN_NAMES = MappingProxyType({'usd_20': 'paid', 'usage': 'paid'})
+
+# The hosted request details the GitHub Action and the hosted API share (before BILL-STRINGS-1 they lived in
+# a separate compatibility module beside the retired plan's words).
+HOSTED_REQUEST_MALFORMATIONS = {
+    # DD-105 Addendum 2: the agent feedback note
+    'feedback_body': 'a JSON object with kind (friction, wrong_reading, coverage_gap or model_proposal_intent) and text '
+                     '(1 to 4096 bytes of UTF-8 without control characters but LF and TAB), and optionally check_id, '
+                     'profile, profile_wanted, obligation, package {name, version}, agent {model_id, client} and '
+                     'consent_follow_up',
+    # issue #4230: the coverage proposal (serve/coverage_proposals.py; QUICKSTART-API.md "Propose coverage")
+    'coverage_proposal_body': 'a JSON object with answers {profile, kind, shape, and optionally check_id, requirement, '
+                              'at}, fixture {files}, acceptance {before, after, text}, planted_defect {text, files, '
+                              'expected: disproven}, change {kind: patch or description, text, patch} and optionally '
+                              'agent {model_id, client}; files are relative paths the reader reads, each at most '
+                              '16384 bytes of text',
+}
+HOSTED_REQUEST_ACTIONS = {
+    'coverage_proposal_body': 'Fix the field the reason names so it has the shape detail.shapes gives '
+                              '(detail.example is one valid body), then send the proposal again; nothing '
+                              'was stored.',
+}
+HOSTED_ENDPOINT_CODES = ('ENDPOINT-COVERAGE-MISMATCH',)
+# serve-015: the report and formalisation POSTs keep their optional wire field `allow_overage` (the earlier Action
+# release sends it); `overage_ceiling` (402) is the ledger's refusal of a month past a configured spending limit
+# (serve/meter.py `place_hold`). SPENDING_LIMIT_CODES are the outcomes a client reads as that limit.
+SPENDING_LIMIT_CODES = frozenset({'overage_ceiling'})
+
 # The one not_found reason: an unknown, another account's and a malformed check id read alike (serve/store.py,
 # serve/profiles.py resolve_scope_ref).
 NOT_FOUND_REASON = 'no check with that id exists for this account'
@@ -29,7 +75,7 @@ _TABLE = {
     'rotate_too_early': (409, None, 'Send the rotate request again at detail.opens_at, or when it is null do what the '
                                     'reason names; this key keeps working until Assure-Key-Expires.'),
     'rate_limited': (429, None, 'Wait for the time given in Retry-After, then send the request again.'),
-    'credit_exhausted': (402, None, 'Your free credit is spent; contact Symbolia to continue.'),
+    'credit_exhausted': (402, None, 'Your free credit is spent; buy credit at https://openpremise.com/billing to continue.'),
     'engine_digest_mismatch': (503, 3, 'Report it to Symbolia (or reinstall the pinned release when you run the engine yourself), because the engine files differ from their pin and no check ran.'),
     'collector_cannot_connect': (None, 3, 'Check the connection settings and that the server accepts the collection role.'),
     'collector_refused': (422, 3, 'Fix what the reason names and run again; for a rule shape not yet checkable, rewrite it as the reason says or send Symbolia the file name and line number it gives.'),
@@ -62,32 +108,26 @@ _TABLE = {
     'server_fault': (500, 3, 'Report the check id to Symbolia, because a record the server keeps for this account no longer reads as it was written; nothing ran and nothing was charged.'),
     'secret_in_input': (422, 2, 'Remove the secret the reason names from the input, then send it again; nothing was stored.'),
     'store_unavailable': (503, None, 'Try again in a minute, because the result store cannot be reached just now.'),
+    'overage_ceiling': (402, None, 'Review the spending limit on your account or retry when the billing window resets.'),
     # serve-014: the account's tier does not include the claim-tree report (refused before any model call).
     # issue #4578: the price and a self-serve link, not "Ask Symbolia to move this account" (`TIER_LINK_ACTIONS`)
-    'tier_excludes': (403, None, 'Upgrade to Premium (USD 20 a month) at the link `POST /v1/billing/checkout` with '
-                                 '{"tier": "usd_20"} returns, or ask Symbolia for the Premium payment link, or leave the '
-                                 'report off.'),
+    'tier_excludes': (403, None, 'Check which reports your account can request, or run the check without the report.'),
     # serve-015: a metered line's allowance is spent and nothing pays for the request (refused before any model call,
     # free of charge, counted in the rate windows).
-    'allowance_exhausted': (402, None, 'Send the request again with allow_overage true (the Action input allow-overage) '
-                                       'to pay the overage, or ask Symbolia to top up this account; nothing ran and '
-                                       'nothing was charged.'),
-    # serve-015: the month's overage would pass the account's ceiling (refused even with allow_overage), or the
+    'allowance_exhausted': (402, None, 'Review the available credit on your account before submitting this request again.'),
+    # The spending limit or the daily report cap is reached. The
     # account has had its reports for the day (UTC). Both before any model call, free of charge.
-    'overage_ceiling': (402, None, 'Wait for next month, or ask Symbolia to raise this account\'s overage ceiling; '
-                                   'nothing ran and nothing was charged.'),
     'daily_report_cap': (402, None, 'Wait for the time given in Retry-After (midnight UTC), or ask Symbolia to raise '
                                     'this account\'s daily report cap; nothing ran and nothing was charged.'),
     # serve-030 (DD-079 Decision 10): the job's quote is above the account's job ceiling (USD 50 unless raised);
     # refused before any model call, free of charge, not counted on the daily cap.
     'job_ceiling': (402, None, 'Ask Symbolia to raise this account\'s job ceiling, or send a smaller request; nothing '
                                'ran and nothing was charged.'),
-    # serve-079 (Director's decision 3902): paid formalisation is on Premium and above; a free account is refused before
+    # A formalisation request outside the account's available services is refused before
     # anything is held, written or charged, and `detail` names the tier, its monthly price and what it adds.
-    # issue #4578 / PR #4612 H1: checkout is the self-service route when no Premium payment link is set.
-    'tier_required': (403, None, 'Upgrade to Premium (USD 20 a month) via `POST /v1/billing/checkout` with {"tier": '
-                                 '"usd_20"}, or keep the free quote beside each requirement row; nothing was held and '
-                                 'nothing was charged.'),
+    # A server-supplied checkout link takes precedence when available.
+    'tier_required': (403, None, 'Review which formalisation services your account can request, or keep the free quote '
+                                 'beside each requirement row; nothing was held and nothing was charged.'),
     # serve-084: Stripe billing is not configured on this server, or Stripe could not be reached; a typed refusal of
     # the billing routes, never a 500. Nothing was written and no tier changed.
     'billing_unavailable': (503, None, 'Ask Symbolia to move this account by hand, or try the checkout link again later, '
@@ -100,22 +140,30 @@ _TABLE = {
     # written, and API keys and the GitHub Actions sign-in work as before.
     'not_configured': (503, None, 'Use an API key meanwhile, or ask Symbolia to turn on GitHub sign-in on this server; '
                                   'nothing was changed.'),
+    # BILL-WIRE-1 part 4c-i (ruling 3): the paid route's two refusals of its own (serve/api.py `_post_account_check`,
+    # serve/check_admission.py `PendingRefusal`). Want of credit: the account's prepaid credit does not cover the check's
+    # hold, refused before any work (ruling (a): the same request with the same Idempotency-Key is judged again once
+    # credit is added). A ledger not ready: the account's credit ledger could not answer yet; nothing was admitted.
+    'credit_short': (402, None, 'Add credit on your account page, then send the same request again with the same '
+                                'Idempotency-Key.'),
+    'accounting_pending': (503, None, 'Send the same request with the same Idempotency-Key again in a few minutes.'),
     # The Action's own outcomes when it reaches the hosted API: never sent by the server, so they carry no HTTP status.
     'api_unreachable': (None, 3, 'Check that the runner can reach the API over HTTPS, then run the job again.'),
     'api_error': (None, 3, 'Run the job again later, and report the check id to Symbolia if it happens again.'),
 }
 
-# Issue #4578: a tier refusal whose `detail.upgrade.url` is the server's Premium payment link (serve/api.py
+# The static refusal audit reads the literal action. Its one URL also serves the summary.
+BUY_CREDIT_URL, = re.findall(r'https://\S+', _TABLE['credit_exhausted'][2])
+
+# Issue #4578: a tier refusal whose `detail.upgrade.url` is the server's validated payment link (serve/api.py
 # `upgrade_for`, a buy.stripe.com link: `UPGRADE_URL`, render's `_UPGRADE_URL`) gives that link in its action.
 UPGRADE_URL = re.compile(r'https://buy\.stripe\.com/[A-Za-z0-9_./-]+(\?[A-Za-z0-9_.~%=&-]*)?')
 TIER_LINK_ACTIONS = {
-    'tier_excludes': 'Upgrade this account to Premium for USD 20 a month at %s, or leave the report off.',
-    'tier_required': 'Upgrade this account to Premium for USD 20 a month at %s, or keep the free quote beside each '
-                     'requirement row; nothing was held and nothing was charged.',
+    'tier_excludes': 'Review the account offer at %s or run the check without the report.',
+    'tier_required': 'Review the account offer at %s, or keep the free quote beside each requirement row; nothing was '
+                     'held and nothing was charged.',
 }
 
-OUTCOMES = MappingProxyType({name: MappingProxyType({'http': http, 'exit': code, 'action': action})
-                             for name, (http, code, action) in _TABLE.items()})
 # The account seam's group (serve/seam.py OUTCOME_GROUP, ACC-SEAM-001 section 3) of each outcome not yet active,
 # kept here because no other served module may name one (tests/serving/test_customer_docs.py NotYetActive); the seam
 # merges this into its closed map, so every outcome of _TABLE is still grouped exactly once.
@@ -176,6 +224,7 @@ MALFORMATIONS = MappingProxyType({
     'fail_on': 'a comma list of the words this profile accepts, or never alone',
     'allow_partial': 'true or false (the API query: 1 or 0)',
     'idempotency_key': 'one Idempotency-Key of 16 to 64 characters of A-Z, a-z, 0-9, _ and -',
+    # serve-015: the report POST's optional body (`allow_overage`, the wire field the earlier Action release sends)
     'report_body': 'no body, or a JSON object whose only key is allow_overage, true or false (serve-015)',
     # serve-030 (REFUTATION-042 F3): the key tool's grant of the free report balance
     'email_address': 'one email address, local@domain, with one @, a local part and a domain of dot-separated labels',
@@ -184,6 +233,11 @@ MALFORMATIONS = MappingProxyType({
     'json_unicode': 'strings in this file that are valid Unicode',
     'reading_changed': 'a line whose comment can be withheld without changing what the check reads from it',
     'continuation_major': 'one server major across raw/declaration.json and COLLECTION-SIDECAR.json',
+    'continuation_blank': 'every pg_hba.conf-grammar line is continued, or not, the same way by PostgreSQL and by '
+                          'Assure\'s reader',
+    'continuation_split': 'every pg_hba.conf-grammar line is continued, or not, the same way by PostgreSQL and by '
+                          'Assure\'s reader',
+    'continuation_withheld': 'no withheld comment line whose continuation by the server Assure cannot tell',
     # the collector's RF-28 whole-line marker (MARKER-CONTRACT-001)
     'marker_grammar': 'a whole line of exactly the form !collect_pg-withheld line <N> reason <CODE>, optionally '
                       'followed by setting <name>',
@@ -228,18 +282,8 @@ MALFORMATIONS = MappingProxyType({
                   'text without control characters',
     'provenance': 'repository (owner/name) and commit (40 lower-case hex) together, or neither; provenance caller '
                   'or runner, only with them',
-    # DD-105 Addendum 2: the agent feedback note
-    'feedback_body': 'a JSON object with kind (friction, wrong_reading, coverage_gap or model_proposal_intent) and text '
-                     '(1 to 4096 bytes of UTF-8 without control characters but LF and TAB), and optionally check_id, '
-                     'profile, profile_wanted, obligation, package {name, version}, agent {model_id, client} and '
-                     'consent_follow_up',
+    **HOSTED_REQUEST_MALFORMATIONS,
     # serve-085: the operator's state of a note, POST /v1/feedback/{id}/status (internal accounts)
-    # issue #4230: the coverage proposal (serve/coverage_proposals.py; QUICKSTART-API.md "Propose coverage")
-    'coverage_proposal_body': 'a JSON object with answers {profile, kind, shape, and optionally check_id, requirement, '
-                              'at}, fixture {files}, acceptance {before, after, text}, planted_defect {text, files, '
-                              'expected: disproven}, change {kind: patch or description, text, patch} and optionally '
-                              'agent {model_id, client}; files are relative paths the reader reads, each at most '
-                              '16384 bytes of text',
     'feedback_status': 'a JSON object with state (received, in_pr, merged or declined) and the field the state takes: '
                        'pr (1 to 1000000) for in_pr, release (40-hex engine commit) and optionally pr for merged, '
                        'reason (1 to 300 bytes) for declined',
@@ -248,10 +292,11 @@ MALFORMATIONS = MappingProxyType({
 FIELDS = frozenset({'profile', 'files', 'Content-Length', 'Transfer-Encoding', 'Idempotency-Key', 'fail_on',
                     'allow_partial', 'redaction_withheld', 'sanitised_sha256', 'entries', 'major', 'server.major',
                     'server.server_version_num', 'policies', 'declared_predicate', 'collection.role', 'role',
-                    'scope_binding', 'accepted_scope_ref', 'allow_overage', 'requirements', 'repository', 'commit',
+                    'scope_binding', 'accepted_scope_ref', 'requirements', 'repository', 'commit',
                     'provenance', 'sentence', 'kind', 'text', 'check_id', 'obligation', 'package', 'agent',
                     'consent_follow_up', 'profile_wanted', 'stack', 'compile_requirements',
-                    'requirement_goals', 'answers', 'fixture', 'acceptance', 'planted_defect', 'change'})
+                    'requirement_goals', 'answers', 'fixture', 'acceptance', 'planted_defect', 'change',
+                    'allow_overage'})
 # The observed derive's typed kinds (INTERFACE-CONTRACT-OB-001 section 4.6, STABLE).
 DERIVE_KINDS = frozenset({'derived', 'schema_gate_every_machine', 'major_not_observed', 'major_disagreement',
                           'major_out_of_range', 'collection_role_disagreement', 'collection_role_not_observed',
@@ -477,7 +522,7 @@ def is_closed(value, kinds=()):
 
 
 # An action that differs for one closed rule of an outcome, so the action agrees with the reason (REFUTATION-034-R2 N6;
-# serve-030, REFUTATION-042 F2: the once-only free report balance, which neither allow_overage nor a top-up admits)
+# serve-030, REFUTATION-042 F2: the once-only free report balance, whose spending rules are separate from monthly allowances)
 RULE_ACTIONS = {# issue #1263: a refused GitHub OIDC sign-in proof (`detail.identity` names the step that refused it)
                 ('unauthenticated', 'oidc'):
                 'Request a fresh GitHub Actions OIDC token with audience "assure" (the job needs the line '
@@ -495,14 +540,26 @@ RULE_ACTIONS = {# issue #1263: a refused GitHub OIDC sign-in proof (`detail.iden
                 ('forbidden', 'login_form'):
                 'Use an API key meanwhile, or sign in with a GitHub user whose login, and whose organisations\' logins, '
                 'are letters, digits and hyphens only; nothing was changed.',
+                # CONSOLE-WIRE-1 (the form reviewer's CG1-W4): a browser write without the account page's exact origin
+                # and the session's csrf value (serve/browser_guard.py CSRF_ACTION, the same words)
+                ('forbidden', 'csrf_refused'):
+                'Reload the account page, then try the change again; nothing was changed.',
+                # CONSOLE-WIRE-1: the account page's GitHub sign-in declined, or with a code out of form
+                ('unauthenticated', 'page_signin'):
+                'Start the sign-in again from the account page in the same browser and approve it on GitHub; each '
+                'sign-in link works once, for ten minutes.',
+                # CONSOLE-WIRE-1: a server with an account runtime but no page origin set (ASSURE_PAGE_ORIGIN)
+                ('not_configured', 'page_signin'):
+                'Nothing to change on your side: this server does not serve the account page yet; nothing was changed.',
                 ('profile_not_servable', 'checker_metadata'):
                 'Nothing to change on your side; try again after Symbolia repairs the profile, or use another profile '
                 'meanwhile.',
-                # issue #943: the derive could not read the raw/ file the reason names as a UTF-8 JSON object, and
-                # the reason says which fault and where (serve/profiles.py _json_fault, _located)
+                # issue #943: the road could not read the raw/ file the reason names as a UTF-8 JSON object, and
+                # the reason says which fault and where (serve/profiles.py _json_fault, _located). CUTOVER-STACK-6
+                # ruling S3: one sentence, true whoever made the file, naming it (`{file}`, `named_file`)
                 ('profile_refused', 'raw_unreadable'):
-                'Re-run the collector or fix the file the reason names so it parses as a JSON object (or leave it out '
-                'where the reason says it is optional), then send it again.',
+                'Make {file} one UTF-8 JSON object and send it again: correct it at the line and column the reason '
+                'gives, or, if a tool wrote it, make it again with that tool rather than editing it.',
                 # issue #431: the served checker's pipeline cannot import a module the server tree lacks (a release
                 # built without a shared core): the profile is qualified and the server is broken, so the action
                 # names neither a qualification wait nor a check id to report
@@ -510,14 +567,14 @@ RULE_ACTIONS = {# issue #1263: a refused GitHub OIDC sign-in proof (`detail.iden
                 'Nothing to change on your side; the server tree lacks a module this checker imports, which only a '
                 'redeploy by Symbolia opens. Nothing ran and nothing was charged.',
                 ('allowance_exhausted', 'once_balance'):
-                'A paid plan gives more reports; the free report balance does not renew; nothing ran and nothing was '
-                'charged.',
+                'Run the check without the report: the free report balance is spent and does not renew; nothing ran '
+                'and nothing was charged.',
                 # serve-032 (DD-083): the once-only balance is below zero; a recharge first clears what is owed
                 ('allowance_exhausted', 'once_balance_debt'):
-                'Recharge the free report balance, and the recharge first clears what is owed, or move to a paid plan; '
-                'nothing ran and nothing was charged.',
+                'Recharge the free report balance, and the recharge first clears what is owed; nothing ran and '
+                'nothing was charged.',
                 # serve-079 (3899 MEDIUM-1): while no paid formalisation runner is bound, no step of the customer's
-                # (another profile, a retry, allow_overage, a top-up) would succeed, so the action names none
+                # (another profile, a retry or a payment change) would succeed, so the action names none
                 # serve-089 (#266): a declaration whose stack this profile does not read names the served stacks
                 ('profile_refused', 'stack'):
                 'Declare a stack this profile serves: python/flask, python/fastapi, python/django or python/stdlib-http '
@@ -525,20 +582,31 @@ RULE_ACTIONS = {# issue #1263: a refused GitHub OIDC sign-in proof (`detail.iden
                 ('profile_not_servable', 'runner_unbound'):
                 'Nothing to change on your side; the paid formalisation runner is not bound on this server yet, and '
                 'the free quote beside each requirement row stands until Symbolia binds it.',
-                # issue #3084: the bound runner serves Premium on python-auth-declared-model; another paid plan or
+                # issue #3084: the bound runner serves selected accounts on python-auth-declared-model; another account or
                 # profile is refused before any hold, and no step of the customer's opens it today. Issue #3872: Pro
-                # runs the Premium build; Enterprise, zero retention, is the plan refused here
+                # uses the same runner; Enterprise, zero retention, is the plan refused here
                 ('profile_not_servable', 'tier_not_bound'):
-                'Nothing to change on your side; paid formalisation runs on Premium and Pro today, nothing was held '
-                'or charged, and the free quote beside each requirement row stands.',
+                'The formalisation runner does not serve this account and profile combination. The free quote remains beside each requirement.',
                 # issue #4215: a check sent without requirements text has no quoted row for the paid route to read
                 ('bad_input', 'requirements_not_sent'):
                 'Send the requirements text with the check, then run it again. With the Action: set `requirements: requirements.md` '
                 'where the workflow has `requirements: none`, or follow that run\'s notice that requirements.md was not sent. With '
                 'the API: send `requirements` in the POST /v1/checks body. Nothing was held or charged.',
+                # OBSERVED-PG-ROAD-2 (the Director, 1 Dec 2026, item 4; D-0601): an observed PostgreSQL upload with no
+                # raw/COLLECTION-SIDECAR.json, refused before admission where the new core answers it
+                # (serve/input_readers.py refuse_sidecarless_collection)
+                ('collector_refused', 'sidecar_for_major'):
+                'Add the COLLECTION-SIDECAR.json the collector wrote in the same run as raw/COLLECTION-SIDECAR.json (with '
+                'the Action, set the artefacts input to the folder that holds raw/, not raw/ itself), then send the '
+                'check again.',
                 ('profile_not_servable', 'profile_not_bound'):
                 'Nothing to change on your side; paid formalisation runs on the python-auth-declared-model profile '
                 'today, nothing was held or charged, and the free quote beside each requirement row stands.',
+                # LISTENER-MARKER-1 (deploy/RUNBOOK.md section 19.1): two releases serve one state folder, and a report
+                # is written by the release that ran the check (serve/api.py `own_release`)
+                ('profile_not_servable', 'other_release'):
+                'Ask for this report at the address in `detail.other_release`: the release there ran this check and '
+                'writes its report.',
                 # issues #595 and #697: GET /v1/checks/{id}/report before any POST, on a check the account holds: the
                 # check exists, so "check the check id" contradicts the reason; the next step is the POST the reason
                 # names, and the action says the check exists so the agent does not re-check a fine id
@@ -553,8 +621,8 @@ RULE_ACTIONS = {# issue #1263: a refused GitHub OIDC sign-in proof (`detail.iden
                 'the account.',
                 ('bad_input', 'bad_purpose'):
                 "Send purpose 'serve' or 'product', then send the request again.",
-                # issue #3078 (DD-101): PATCH /v1/account sets the account's own overage budget; every refusal of it
-                # writes nothing, and nothing else ever raises the budget
+                # issue #3078 (DD-101): PATCH /v1/account sets the account's own spending budget (the wire field
+                # `overage_budget_usd`); every refusal of it writes nothing, and nothing else ever raises the budget
                 ('bad_input', 'overage_budget'):
                 'Send PATCH /v1/account with the body {"overage_budget_usd": <number>}, a number from 0 to '
                 'detail.overage_budget_max_usd and no other key; nothing was changed.',
@@ -562,25 +630,157 @@ RULE_ACTIONS = {# issue #1263: a refused GitHub OIDC sign-in proof (`detail.iden
                 'Set a budget up to detail.overage_budget_max_usd with PATCH /v1/account, or ask Symbolia about a '
                 'higher ceiling; nothing was changed.',
                 ('bad_input', 'overage_budget_committed'):
-                'Send an overage budget of at least detail.committed_usd, what this period already holds or charged '
+                'Send a spending budget of at least detail.committed_usd, what this period already holds or charged '
                 'beyond the allowance, or wait for the monthly reset; nothing was changed.',
+                # BILL-STRINGS-1: the Free plan has no spending budget, and no answer sells a plan that has one
                 ('tier_required', 'overage_free'):
-                'Move this account to Premium (USD 20 a month) with POST /v1/billing/checkout, then set the overage '
-                'budget; the free plan takes no overage, and nothing was changed.',
+                'Leave the spending budget unset: this account\'s plan has none to set, and nothing was changed.',
+                # BILL-STRINGS-1 (REVIEW F1): POST /v1/settings/remodel-on-release on the Free plan
+                ('tier_excludes', 'remodel_free'):
+                'Leave remodel_on_release off on this plan; nothing was changed.',
                 # issue #841: the key is bound to the raw body bytes and the query (serve/api.py _known), so a body
                 # re-serialised with other whitespace is "a different request" though every file is allow-listed and
                 # well formed; the file action sent an agent to re-validate file names
                 ('bad_input', 'idempotency_body_mismatch'):
                 'This Idempotency-Key is bound to the exact bytes of an earlier request body and its query (whitespace '
                 'counts). Resend those exact bytes to read the stored verdict, or send a new Idempotency-Key for a new '
-                'check.'}
+                'check.',
+                # BILL-WIRE-1 part 4c-i (ruling 1): the paid route's check the queue refused after its hold was made;
+                # its hold is released and its Idempotency-Key stays bound to the refused check (the binding is
+                # permanent), so the next step is a new key
+                ('server_busy', 'paid_queue_full'):
+                'Send the request again with a new Idempotency-Key after the Retry-After seconds; this key stays bound '
+                'to the check that did not run.',
+                # ruling 9: a paid check whose hand-off was refused (found not started in time; its hold released)
+                ('server_busy', 'paid_not_started'):
+                'Send the request again with a new Idempotency-Key; this key stays bound to the check that did not '
+                'run.',
+                # ruling 7: the same request presented by another key of the account (the key policy binds the key
+                # that first sent it)
+                ('bad_input', 'idempotency_key_other_key'):
+                'Send the request again with a new Idempotency-Key, or with the API key that first sent it.',
+                # ruling 2: a paid check whose answer the server could not keep settles nothing (its hold released)
+                ('checker_error', 'answer_not_stored'):
+                'Send the request again with a new Idempotency-Key to run the check again, and report the check id to '
+                'Symbolia; nothing was charged.',
+                # the lead's ruling D2: the key policy's not-ready reply, stored once for its Idempotency-Key
+                ('accounting_pending', 'policy_ledger_not_ready'):
+                'Send the request again with a new Idempotency-Key in a few minutes.',
+                # ruling 4: each definitive refusal of a policy key's policy, stored once for its Idempotency-Key, so
+                # each next step ends with a new key
+                ('overage_ceiling', 'monthly_cap_reached'):
+                "Raise this key's monthly cap on your account page, or wait until the first day of next month (UTC), "
+                'then send the request again with a new Idempotency-Key.',
+                ('forbidden', 'policy_inactive'):
+                "Turn the key's policy on again on your account page, or use a key whose policy is active, then send "
+                'the request again with a new Idempotency-Key.',
+                ('forbidden', 'not_member'):
+                'Ask an admin of the organisation to restore that membership, or use a key of a current member, then '
+                'send the request again with a new Idempotency-Key.',
+                ('forbidden', 'policy_unknown'):
+                'Make a new key on your account page, then send the request with it and a new Idempotency-Key.',
+                ('forbidden', 'account_mismatch'):
+                "Use a key made on this account's page, then send the request with it and a new Idempotency-Key.",
+                ('forbidden', 'repository_mismatch'):
+                'Make a key for this repository on your account page, then send the request with it and a new '
+                'Idempotency-Key.',
+                # BILL-WIRE-1 part 4c-ii-b: a check is acted on only by the routes of the road that admitted it; the
+                # check's own answer stays readable on either road
+                ('bad_input', 'check_paid_from_credit'): "Read this check's answer with GET /v1/checks/{id}.",
+                ('bad_input', 'check_not_paid_from_credit'): "Read this check's answer with GET /v1/checks/{id}."}
+
+
+# BILL-WIRE-1 part 4c-i (ruling 5): money a customer reads is in one form, the account page's own rule
+# (serve/account_page.js `formatUsd`: USD, thousands separators, at least two places, exact to six, never a nonzero
+# amount shown as zero); in a sentence an amount above zero and below one cent is said in words. PROPOSED words, for
+# the scope reader (STRINGS-ON.md).
+MICRO_PER_USD = 1_000_000
+CENT_MICRO_USD = 10_000
+BELOW_ONE_CENT = 'under USD 0.01'
+
+
+def usd(micro):
+    """Whole micro-USD as a customer reads it in a sentence: 'USD 1,234.50', 'USD 0.012345', 'USD 0.00'; an amount
+    above zero and below one cent is BELOW_ONE_CENT. TypeError for anything but an int."""
+    if type(micro) is not int:
+        raise TypeError('usd takes whole micro-USD as an int')
+    if 0 < micro < CENT_MICRO_USD:
+        return BELOW_ONE_CENT
+    whole, part = divmod(abs(micro), MICRO_PER_USD)
+    return '%sUSD %s.%s' % ('-' if micro < 0 else '', '{:,}'.format(whole), ('%06d' % part).rstrip('0').ljust(2, '0'))
+
+# The two refusals of a check the new core does not bind (serve/kernel_choice.py BOUND_PROFILES, BOUND_STACKS), raised
+# before any processing and never charged. One place, as data: the outcome, its status and exit code, each rule key with
+# its action and its rendered line, and the closed list of what the earlier release answers, which decides the case.
+# Every reader takes them from here: _TABLE and RULE_ACTIONS below, serve/kernel_choice.py `unbound`, serve/render.py
+# OUTCOME_WORDS. The closed list is copied from serve/profiles.py list_profiles() and SERVED_STACKS (profiles.py:2762).
+EARLIER_API = 'https://api.symbolia.ai/v1'
+# The earlier release's origin, the value the Action's `api-url` takes to reach it. Both addresses are true next acts only
+# while the release that serves this tree answers at its own address (LISTENER-MARKER-1's listener unit names it); a
+# test holds the two unit files to that.
+EARLIER_ORIGIN = 'https://api.symbolia.ai'
+EARLIER_PROFILES = ('http-observed-baseline', 'mysql-declared-model', 'postgresql-declared-model',
+                    'postgresql-observed-baseline', 'python-auth-declared-model')
+EARLIER_STACKS = ('python/flask', 'python/fastapi', 'python/django', 'python/stdlib-http')
+_SEND = 'Send this check to the earlier release at %s, because this release does not read %s yet; nothing ran and ' \
+        'nothing was charged.'
+_WAIT = 'Wait for a release that reads this profile%s, because no release of Assure reads it %s; nothing ran and ' \
+        'nothing was charged.'
+
+
+def _words(sentence):
+    return MappingProxyType({'action': sentence, 'line': sentence})
+
+
+UNBOUND = MappingProxyType({
+    'profile_on_earlier_release': MappingProxyType({
+        'http': 421, 'exit': 3, 'earlier': True,
+        'rules': MappingProxyType({
+            'profile': _words(_SEND % (EARLIER_API, 'this profile')),
+            'stack': _words(_SEND % (EARLIER_API, 'this profile on the stack you declared')),
+            # mend (review HIGH 1): a profile this release reads, for the account an earlier release's own row is
+            # scoped to (serve/kernel_choice.py ACCOUNT_ROWS)
+            'account_row': _words(_SEND % (EARLIER_API, 'the check scoped to your account on this profile'))})}),
+    'profile_not_read_yet': MappingProxyType({
+        'http': 503, 'exit': 3, 'earlier': False,
+        'rules': MappingProxyType({
+            'profile': _words(_WAIT % ('', 'now')),
+            'stack': _words(_WAIT % (' on the stack you declared', 'there now'))})}),
+})
+# NO-OFF-ARM-2: the core gate's one refusal (serve/kernel_choice.py `core_gate`, from serve/core_release.py `answers`):
+# a check of a profile the new core reads, sent while this host's core release does not read serving with its kit
+# whole, is refused at intake on the existing `profile_not_servable` (503, exit 3, never charged), its rule naming it.
+# The record's own words (core_not_serving, the readings, the acts) are the operator's and stay off this sentence.
+CORE_NOT_SERVING = MappingProxyType({
+    'outcome': 'profile_not_servable', 'rule': 'core_not_serving',
+    'action': 'Send this check again later, because this release is not answering checks on this server now and only '
+              'Symbolia turns it back on; nothing ran and nothing was charged.',
+    'line': 'Assure did not run this check: this release is not answering checks on this server now.'})
+RULE_ACTIONS[(CORE_NOT_SERVING['outcome'], CORE_NOT_SERVING['rule'])] = CORE_NOT_SERVING['action']
+RULE_LINES = MappingProxyType({(CORE_NOT_SERVING['outcome'], CORE_NOT_SERVING['rule']): CORE_NOT_SERVING['line']})
+# MYSQL-ADAPTER-1: a declared MySQL submission in which the shared sensitive-field filter finds a field that must not be
+# stored (serve/mysql_filter.py; the Director's decision: an uncharged refusal at intake naming the field) is refused at
+# intake on the existing `profile_refused` (422, exit 3), never charged. The reason names each field's path and the
+# filter's kind for it, never a value; the rendered line is profile_refused's own.
+SENSITIVE_FIELD = MappingProxyType({
+    'outcome': 'profile_refused', 'rule': 'sensitive_field',
+    'reason': 'raw/submission.json holds a field that must not be stored: %s; no value is shown',
+    'action': 'Remove the field the reason names from the collection, or collect again with the shipped collector, '
+              'which runs the same filter before it writes raw/submission.json; nothing was stored, nothing ran and '
+              'nothing was charged.'})
+RULE_ACTIONS[(SENSITIVE_FIELD['outcome'], SENSITIVE_FIELD['rule'])] = SENSITIVE_FIELD['action']
+_TABLE.update({name: (row['http'], row['exit'], row['rules']['profile']['action']) for name, row in UNBOUND.items()})
+RULE_ACTIONS.update({(name, rule): words['action'] for name, row in UNBOUND.items()
+                     for rule, words in row['rules'].items()})
+OUTCOMES = MappingProxyType({name: MappingProxyType({'http': http, 'exit': code, 'action': action})
+                             for name, (http, code, action) in _TABLE.items()})
 
 
 # serve-072 (3797, dogfood fb-20261009-ac2d8e303fa3089d): a bad_input whose malformation is a request field or body,
 # not a file of the upload, says how to fix that field; the file action ("every file is allow-listed") misled an agent.
 REQUEST_KINDS = frozenset({'allow_partial', 'body_encoding', 'body_not_json', 'body_not_utf8', 'body_shape',
-                           'coverage_proposal_body', 'email_address', 'fail_on', 'feedback_body', 'feedback_status', 'idempotency_key', 'query', 'quote_body',
-                           'report_body', 'requirements', 'scope_binding', 'scope_missing', 'scope_ref'})
+                           'email_address', 'fail_on', 'feedback_body', 'feedback_status', 'idempotency_key', 'query', 'quote_body',
+                           'report_body', 'requirements', 'scope_binding', 'scope_missing', 'scope_ref'}) | frozenset(HOSTED_REQUEST_ACTIONS)
 # issue #589: the next step per closed cause code of the HTTP observed derive's customer refusal (profile_refused with
 # detail.cause_code). `{file}` takes the malformation's file (a raw/ name that passed NAME_RE) or 'the bundle' when
 # the fault is located in no one file (RAW-INVALID, a SCHEMA-INVALID raised past the readers, or the scope a standalone
@@ -611,7 +811,7 @@ _CODE_GROUPS = (
       'FACTS-SCOPE-MISMATCH'),
      'the collected scope\'s own fields in {file} disagree with each other or between the facts and the sidecar; '
      're-run the shipped collector and send the facts and sidecar of one run.'),
-    (('ENDPOINT-COVERAGE-MISMATCH', 'ENDPOINT-TOKEN-MISMATCH'),
+    ((*HOSTED_ENDPOINT_CODES, 'ENDPOINT-TOKEN-MISMATCH'),
      'the endpoints in {file} are not exactly the selected tokens, one each, with the binding\'s tokens; collect '
      'again for the scope you send.'),
     (('SCHEMA-INVALID', 'REQUEST-QUALIFIER-MISMATCH', 'TRANSPORT-MODE-INVALID', 'TRANSPORT-BUDGET-INVALID',
@@ -654,9 +854,7 @@ REQUEST_ACTION = ('Fix what the reason names so it has the shape detail.malforma
                   'request again.')
 KIND_ACTIONS = {'feedback_body': 'Fix the field the reason names so it has the shape detail.malformation.expected '
                                  'gives, then send the note again; nothing was stored.',
-                'coverage_proposal_body': 'Fix the field the reason names so it has the shape detail.shapes gives '
-                                          '(detail.example is one valid body), then send the proposal again; nothing '
-                                          'was stored.'}
+                **HOSTED_REQUEST_ACTIONS}
 
 
 # issue #1045: what to correct for a free run's profile_refused, per (detail.kind, detail.rule) (QUICKSTART-API.md
@@ -665,6 +863,23 @@ KIND_ACTIONS = {'feedback_body': 'Fix the field the reason names so it has the s
 # refutation of PR #1087, F1). `%(path)s` is the checker's repository-relative path; `%(pointer)s` a JSON pointer into
 # the file the reason names. A manifest fault at one of the seven flags is answered with the flags themselves.
 MANIFEST_RECIPE = 'rebuild raw/REPOSITORY.json with the recipe in QUICKSTART-API.md section 15'
+# DECLARATION-REFUSAL-WORDS-1: the rule the new core's refusal of a declaration carries (serve/kernel_refusal.py
+# `refusal_of`), so its next step, and the job summary's line for each fault (serve/render.py `_fault_lines`), are the
+# plain ones wherever the refusal is rebuilt from its detail: the API after the worker, and the Action's client. The
+# earlier engine's declaration refusals carry no such rule and read as before. The command is the one
+# docs/customer/DECLARATIONS.md gives, whole, so it can be copied.
+DECLARATION_FORM_RULE = 'form'
+DECLARATION_FORM_ACTION = ('Correct each fault in raw/declaration.json; DECLARATIONS.md and the bundled schema give what '
+                           'each field takes. Check the file with the free local check from a checkout of assure-action '
+                           '(python3.14 -B -m action.declare validate /path/to/repo/raw/declaration.json), then send '
+                           'the check again.')
+# DECLARATION-JUDGE-1: the validator above reads PostgreSQL's declaration form only (assure/declare.py SCHEMA, the one
+# schema word named here, tied to it by the acceptance), so its action is given only where the refused declaration's
+# schema word is that one (`free_action`: detail `declaration_schema`); every other form's refusal reads the action the
+# meaning reviewer ruled (136453 item 1).
+POSTGRESQL_SCHEMA = 'assure.postgresql.declaration/v1'
+DECLARATION_FORM_ANY_ACTION = ('Correct each fault in raw/declaration.json; DECLARATIONS.md gives what each field takes. '
+                               'Then send the check again; POST /v1/lint lists the same faults for free.')
 REGENERATE_ACTION = 'Regenerate raw/REPOSITORY.json from the files you send (%s), then send again.' % MANIFEST_RECIPE
 FREE_ACTIONS = {
     ('input_pin_differs', 'file_sha256'): REGENERATE_ACTION,
@@ -689,17 +904,13 @@ FREE_ACTIONS = {
                                    'gives the keyword; QUICKSTART-API.md section 15 gives the shape), then send again.',
     ('declaration_invalid', 'parse'): 'Rewrite raw/declaration.json as UTF-8 JSON (the reason gives the position), '
                                       'then send again.',
+    ('declaration_invalid', DECLARATION_FORM_RULE): DECLARATION_FORM_ANY_ACTION,     # DECLARATION-JUDGE-1; was
+    # DECLARATION_FORM_ACTION, now `free_action`'s for PostgreSQL's schema word alone
     ('stack_not_wired', None): 'Send this declaration once its stack has a runner leg on this build (the reason names '
                                'the missing leg), or send a repository of a stack python-auth-declared-model serves: '
                                'python/flask, python/fastapi, python/django or python/stdlib-http (the `stacks` list '
                                'of its row in GET /v1/profiles); nothing was charged.',
 }
-FLAGS_ACTION = ('Add the seven flags at their standing values to raw/REPOSITORY.json (execution_authorized, '
-                'hardware_authorized, industrial_release_authorized, release_allowed and physical_validation false; '
-                'simulation true; self_approved false), then send again.')
-FLAG_POINTERS = frozenset('/' + k for k in ('execution_authorized', 'hardware_authorized',
-                                            'industrial_release_authorized', 'release_allowed',
-                                            'physical_validation', 'simulation', 'self_approved'))
 
 
 # Beta feedback #4597, #4591: a python/stdlib-http app of a shape the native reader does not read (serve/profiles.py
@@ -740,7 +951,8 @@ def identity_declared_stack(declaration):
 
 
 def identity_required_fields(detail):
-    """Actual required-fault pointers, in server order; no Flask draft/default field union."""
+    """Actual required-fault pointers, in server order; no Flask draft/default field union. A missing field is the
+    earlier engine's `required` or the core's own `has_key` (DECLARATION-JUDGE-1)."""
     if not isinstance(detail, dict) or detail.get('kind') != 'declaration_invalid':
         return ()
     faults = detail.get('faults')
@@ -748,7 +960,7 @@ def identity_required_fields(detail):
     fields = []
     for row in rows:
         pointer = row.get('pointer') if isinstance(row, dict) else None
-        if isinstance(row, dict) and row.get('keyword') == 'required' and isinstance(pointer, str) \
+        if isinstance(row, dict) and row.get('keyword') in ('required', 'has_key') and isinstance(pointer, str) \
                 and re.fullmatch(r'/[a-z_][a-z0-9_]*(?:/(?:[a-z_][a-z0-9_]*|[0-9]+))*', pointer):
             field = pointer[1:]
             if field not in fields:
@@ -767,7 +979,7 @@ def identity_required_step(detail, *, stack=None, path='raw/declaration.json', d
             or not isinstance(path, str) or not path or any(ord(c) < 32 for c in path):
         return None
     missing = fields[0] if len(fields) == 1 else ', '.join(fields[:-1]) + ' and ' + fields[-1]
-    lead = 'No rule was checked yet: your %s declaration at %s is missing %s.' % (
+    lead = 'No rule was decided yet: your %s declaration at %s is missing %s.' % (
         IDENTITY_REQUIRED_STACKS[stack], path, missing)
     if draft:
         if proposed:
@@ -784,10 +996,11 @@ def free_action(detail):
     if identity is not None:
         return identity
     kind, rule = detail.get('kind'), detail.get('rule')
+    if (kind, rule) == ('declaration_invalid', DECLARATION_FORM_RULE) and \
+            detail.get('declaration_schema') == POSTGRESQL_SCHEMA:
+        return DECLARATION_FORM_ACTION          # DECLARATION-JUDGE-1: the validator reads this form alone
     fields = {k: detail.get(k) if isinstance(detail.get(k), str) and detail.get(k) else None
               for k in ('path', 'pointer')}
-    if (kind, rule) == ('representation', 'manifest') and fields['pointer'] in FLAG_POINTERS:
-        return FLAGS_ACTION
     template = FREE_ACTIONS.get((kind, rule))
     if template is None or any('%%(%s)s' % k in template and fields[k] is None for k in fields):
         return None
@@ -805,6 +1018,17 @@ def served_profiles(detail):
     if isinstance(ids, list) and ids and all(isinstance(i, str) and i for i in ids):
         return ids
     return None
+
+
+def named_file(text, m):
+    """CUTOVER-STACK-6 ruling S3: a RULE_ACTIONS text that names `{file}` takes the malformation's `file` when it is a
+    raw/ name that passed NAME_RE (as CODE_ACTIONS does), and 'the file the reason names' otherwise; the action follows
+    from the detail alone, so the worker's rebuilt refusal reads it whole (serve/worker.py `_refusal_from`)."""
+    if '{file}' not in text:
+        return text
+    file = m.get('file') if isinstance(m, dict) else None
+    return text.replace('{file}', file if isinstance(file, str) and NAME_RE.fullmatch(file)
+                        else 'the file the reason names')
 
 
 class Refusal(Exception):
@@ -833,9 +1057,13 @@ class Refusal(Exception):
 
     @property
     def action(self):
-        rule = RULE_ACTIONS.get((self.outcome, self.detail.get('rule')))
+        up = self.detail.get('upgrade')
+        url = up.get('url') if isinstance(up, dict) else None
+        url = url if isinstance(url, str) and UPGRADE_URL.fullmatch(url) else None
+        key = (self.outcome, self.detail.get('rule'))
+        rule = RULE_ACTIONS.get(key)
         if rule is not None:
-            return rule
+            return named_file(rule, self.detail.get('malformation'))
         m = self.detail.get('malformation')
         kind = m.get('kind') if isinstance(m, dict) else None
         code = self.detail.get('cause_code')
@@ -851,9 +1079,7 @@ class Refusal(Exception):
                 return own
         if self.outcome == 'unknown_profile' and served_profiles(self.detail) is not None:
             return UNKNOWN_PROFILE_ACTION % ', '.join(served_profiles(self.detail))
-        up = self.detail.get('upgrade')
-        url = up.get('url') if isinstance(up, dict) else None
-        if self.outcome in TIER_LINK_ACTIONS and isinstance(url, str) and UPGRADE_URL.fullmatch(url):
+        if self.outcome in TIER_LINK_ACTIONS and url is not None:
             return TIER_LINK_ACTIONS[self.outcome] % url
         return OUTCOMES[self.outcome]['action']
 

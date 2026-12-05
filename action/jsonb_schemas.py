@@ -1,6 +1,6 @@
 """Collect committed schema bytes from this repository's HEAD; never read worktree schema contents.
 
-Issue #6339 (trial-lead 23162): the Action calls `collect` only under the rf34 opt-in the collector's --jsonb-schema is
+Issue #6339: the Action calls `collect` only under the rf34 opt-in the collector's --jsonb-schema is
 given for. On a pull request it reads the event's `pull_request.head.sha` (only when the checkout holds it; nothing
 is fetched), not the merge commit the checkout is at, and
 `on_base` compares the files with the base branch as the declaration is compared. The checkout must be the
@@ -17,14 +17,14 @@ from action.declaration_draft import _fetch, _git as _run_git
 
 
 def _path(path):
-    # #6450 (trial-lead 26245): a directory named like a sealed set is customer source here; the checker row refuses it
+    # #6450: a directory named like a sealed set is customer source here; the checker row refuses it
     return isinstance(path, str) and all(re.fullmatch(r'[A-Za-z0-9_][A-Za-z0-9_.-]*', p)
         and not p.startswith('.env') and p.lower() != 'auth'
         and 'credential' not in p.lower() for p in path.split('/'))
 
 
 class MissingCommit(ValueError):
-    """The checkout does not hold the commit the inventory is read at (trial-lead 23457/23493: nothing is fetched)."""
+    """The checkout does not hold the commit the inventory is read at (nothing is fetched)."""
 
     def __init__(self, commit):
         super().__init__('the checkout does not hold commit %s; the schema inventory is not read' % commit)
@@ -61,7 +61,7 @@ def _files(git, commit, directory):
 
 
 def _commit(repository, env, git, rev):
-    """`rev` as a commit id, only when the checkout already holds it. Nothing is fetched (trial-lead 23457 (a)): a
+    """`rev` as a commit id, only when the checkout already holds it. Nothing is fetched: a
     pull request head the checkout lacks sends no inventory, and the row reads not established and names the
     inventory to provide."""
     got = _run_git(repository, env, 'rev-parse', '--verify', '--quiet', rev + '^{commit}')

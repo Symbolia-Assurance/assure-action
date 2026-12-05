@@ -76,7 +76,7 @@ the subject of its log line:
 - yellow: "yellow: could not look: <reason>; <action>".
 The coverage is "[E of F <units> <verb>; ]N of M machines read[, K refused]" (with "(inferred)" for an inferred machine
 set, refutation-007 G3); the bounds "declared premises: n; version pins: <pins or none>", where an observed profile that
-declares nothing reads "declared premises: none (observed profile)". Heading 2073's build notes, as REFUTATION-028
+declares nothing reads "declared premises: none (observed profile)"; on the new core's road (readings carrying `kernel_run`) an observed profile that holds no version pin leaves the "; version pins" clause out (`_bounds_words`). Heading 2073's build notes, as REFUTATION-028
 corrected them: every green line ends "not established: n — top action: <action>[ — quote USD a–b]", the action of the
 most frequent reason class leaving out the representation fallback when any other class is present (N1; 2129 W2, W3) unless no machine's collection was read (issue #1208, `collection_unread`); deviates readings on read machines are their own count,
 "deviations: d", never folded into not-established (N2); a prove-class obligation whose inputs could not be read reads
@@ -88,7 +88,8 @@ are the policy's own tests (serve/envelope.py imports them), kept here because t
 
 serve-019 (DD-071; DESIGN-004 Addendum 2): an envelope that carries `requirements` (the matcher's rows, sent only
 when the check carried requirements.md text) adds "requirements: h hold, n not established[, d disproven]" to the
-first line after the not-established count (`requirements_words`; before the finding on a red line), one line per
+first line after the not-established count (`requirements_words`; before the finding on a red line; S2-1: a row that
+holds on an assumed grade is counted after h under its grades, "k holds on assumed code"), one line per
 requirement under the not-established list ("### Requirements: ...", then '<id> — "<sentence>" — <state> — <reason
 class>[ — <locator>] — <action>[ — quote USD a–b]', `requirement_line`), "<u> of <N> requirements in requirements.md could be read." after
 the meaning sentence, and one annotation per requirement that does not hold (`::error` when disproven). `decide` reads
@@ -122,16 +123,18 @@ import re
 import unicodedata
 from types import MappingProxyType
 
-from .outcomes import BRIDGE_DOC_RE, OUTCOMES, REPO_PATH_RE, identity_required_step
+from .outcomes import (BRIDGE_DOC_RE, OUTCOMES, REPO_PATH_RE, RETIRED_PLAN_NAMES, RULE_LINES, UNBOUND,
+                       identity_required_step)
 from . import pg_nextsteps
+from . import outcomes as _outcomes     # BILL-STRINGS-1: PRO_CREDIT_ON_SALE, read at call time
 
 CAP = 300
 MAX_ANNOTATIONS = 50
 COLLAPSE_SHARED_ACTIONS = 5     # issue #458: more rows than this sharing one next step print it once
 MAX_REQUIREMENT_LINES = 256                       # serve-019: requirements.md holds at most 256 lines
 REPORT_WITHHELD = {'lint_failed': 'the written text did not pass the deterministic check',
-                   'writer_unavailable': 'the writer could not be reached',
-                   'profile_unqualified': 'the writer is not yet qualified for this profile',
+                   'writer_unavailable': 'the writer could not be reached', 'profile_unqualified': 'the writer is not yet qualified for this profile',
+                   'cost_intent_not_recorded': 'Assure could not record the cost of the writer call before making it, so the writer was not called; nothing was charged',   # BILL-WIRE-1 slice 4a
                    'writer_substituted': 'another model answered in place of the qualified writer',   # serve-015
                    # serve-015 (REFUTATION-027-R2 F2): the worker's attempts are bounded; the charge is 0
                    'settlement_failed': 'the report could not be settled after three attempts; nothing was charged'}
@@ -173,6 +176,19 @@ def _esc_line(s):
     return ''.join(out)
 
 
+def pqc_headline(status, premises, claim=None):
+    if status != 'HOLDS' or not premises:
+        return status
+    claim = claim or {}
+    theorem = claim.get('theorem')
+    if (claim.get('basis') == 'theorem' and isinstance(theorem, dict)
+            and isinstance(theorem.get('name'), str) and theorem['name'].strip()
+            and isinstance(theorem.get('file'), str) and theorem['file'].strip()
+            and re.fullmatch(r'[0-9a-f]{64}', str(theorem.get('statement_sha256', '')))):
+        return 'HOLDS (proved under named premises)'
+    return 'HOLDS under named premises'
+
+
 def esc(value, cap=CAP):
     """Bounded (`cap`), single-line, HTML- and Markdown-escaped text; link-shaped parts become code spans."""
     s = _clip(value, cap)
@@ -201,7 +217,7 @@ LIMIT_ITEM = '  - %s: %s'
 LIMIT_NOT_SHOWN = '%d not shown'
 LIMITS_HEAD = 'Limits'
 LIMITS_ITEM = '- %s: %s'
-GENESIS_LABEL = "Genesis premise: checked by the engine's authors only; the open ledger lists what would raise it."
+from .genesis_label import LABEL as GENESIS_LABEL
 HELD_LABEL = 'Held at'
 HELD_PAIR = "release %s; the run was made at release %s and carried here by a read of the server's source"
 
@@ -253,6 +269,31 @@ def basis_clause_of(rows):
     return _genesis_words(carried, _basis_words(_basis_shown(labelled[0]), None if None in counts else sum(counts)))
 
 
+def pr_holds_basis_clause(rows):
+    """Describe each supporting basis without giving one row another row's proof."""
+    groups = {}
+    for row in rows:
+        genesis = _genesis_carried(row)
+        unproved = row.get('unproved')
+        conditional = genesis or (row.get('basis') == 'theorem' and bool(
+            row.get('premises') or (isinstance(unproved, list) and unproved)))
+        if conditional or _basis_labelled(row):
+            groups.setdefault((_basis_shown(row), conditional, genesis), []).append(row)
+    if not groups or (len(groups) == 1 and not next(iter(groups))[1]):
+        return basis_clause_of(rows)
+    parts = []
+    for (basis, conditional, genesis), members in sorted(groups.items()):
+        counts = [_basis_count(row) for row in members]
+        words = _genesis_words(genesis, _basis_words(basis, None if None in counts else sum(counts)))
+        if conditional:
+            label = 'HOLDS (proved under named premises)' if len(groups) == 1 else 'Under named premises'
+            words = label + '. ' + words
+        parts.append(words)
+    if len(parts) == 1:
+        return parts[0]
+    return 'Supporting readings: ' + ' / '.join(parts)
+
+
 def _basis_rows(env, requirement):
     if not isinstance(requirement, dict) or not isinstance(requirement.get('matched_obligations'), list):
         return []
@@ -261,7 +302,7 @@ def _basis_rows(env, requirement):
 
 def _basis_accounting_rows(env, requirement):
     state = requirement.get('state') if isinstance(requirement, dict) else None
-    if state == 'holds':
+    if state == 'holds' and not assumed_grades(requirement):      # S2-1: a holds's basis is a plain holds's
         return [r for r in _basis_rows(env, requirement) if r.get('status') == 'holds']
     return []
 
@@ -362,11 +403,19 @@ def _basis_unread(requirement):
         requirement.get('matched_obligations'), list)
 
 
+#: SMALL-TRUTHS-1 item 6: a bare machine word, such as the new core's claim `reason` (answer_word, unit_not_built,
+#: interpreter_form_not_read): a code, never words a customer reads
+_CODE_REASON = re.compile(r'[a-z][a-z0-9_]*')
+
+
 def _extra_reason(row):
     """The reason is shown beside the status text only when it adds something: for the observed profile the two are
-    equal on every verdict (contract section 5), and the summary would otherwise say each one twice."""
+    equal on every verdict (contract section 5), and the summary would otherwise say each one twice. A reason that is
+    a bare machine word is a code, not words, and is never shown (SMALL-TRUTHS-1 item 6); the words for its class are
+    on the row's not-established entry and next step."""
     reason = row.get('reason')
-    return bool(reason) and str(reason) != str(row.get('status_text') or '')
+    return bool(reason) and str(reason) != str(row.get('status_text') or '') \
+        and _CODE_REASON.fullmatch(str(reason)) is None
 
 
 # The checker's bound text (assure/.../derive_observed.py): "domain bound exceeded (users 5 > 6 or databases 4 > 3)".
@@ -451,11 +500,11 @@ def _row_extra(env, r):
     """The bracketed text after a row's status text: its reason when that adds something, or for a `fails` row with
     no reason, its witness; None when neither. A `fails` row whose reason is its first witness's words (issue #492,
     serve/envelope.py witness_reasons) shows the fuller witness line instead of repeating them."""
-    if r.get('status') == 'fails' and (not _extra_reason(r) or r.get('reason') == witness_words(env, r)):
+    if r.get('status') in ('fails',) + ASSUMED_DISPROVEN and (not _extra_reason(r) or r.get('reason') == witness_words(env, r)):
         w = witness_text(env, r)
         if w:
             return esc(w)
-    if _extra_reason(r):
+    if _extra_reason(r) and reason_code(env.get('readings'), r) is None:     # STEP-WORDS-1: a code adds no words
         plain = _refusal_md(env, r.get('reason')) if r.get('status') in ('representation', 'not_evaluated') else None
         return plain or _reason(r.get('reason'))
     return None
@@ -601,7 +650,7 @@ def report_cost_line(record):
 # (`replay: true`) says so in the job summary's first lines, with the first check's time; a stored report's line names
 # the first check's charge and this run charges nothing. A time of any other form is never printed.
 FIRST_CHECKED_RE = re.compile(r'[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z')
-REPLAY_LINE = 'Stored verdict for the same request, first checked %s; nothing was charged this run.'
+REPLAY_LINE = 'Stored verdict for the same request, first recorded %s. No charge for this run.'
 # issue #8272: the engine the stored verdict came from, its commit's first 12 hex digits, when it names one
 REPLAY_ENGINE = ' by engine %s'
 COMMIT_RE = re.compile(r'[0-9a-f]{40}')
@@ -615,7 +664,7 @@ def first_checked(doc):
 
 
 def replay_line(envelope):
-    """serve-035: "Stored verdict for the same request, first checked <time>; nothing was charged this run." for an
+    """serve-035: "Stored verdict for the same request, first recorded <time>. No charge for this run." for an
     envelope the API marked `replay: true`, else None. Issue #8272: when the stored verdict names its engine, "by engine
     <first 12 hex digits>" follows the time."""
     if not isinstance(envelope, dict) or envelope.get('replay') is not True:
@@ -634,7 +683,7 @@ def report_replay_line(record, first_checked_at=None):
     cost = record.get('cost') if isinstance(record, dict) else None
     if not isinstance(cost, dict) or 'charge_usd' not in cost:
         return None
-    when = ('on the first check %s' % first_checked_at) if isinstance(first_checked_at, str) \
+    when = ('on the first run %s' % first_checked_at) if isinstance(first_checked_at, str) \
         and FIRST_CHECKED_RE.fullmatch(first_checked_at) else EARLIER_RUN
     return 'Report: cost USD %s, charged USD %s %s; nothing was charged this run' % (
         _money(cost.get('usd') or 0.0, 3), _money(cost.get('charge_usd'), 3), when)
@@ -653,12 +702,12 @@ def report_exhausted_line(needed_usd, admits=None, overage_budget_usd=None, *, a
         and not isinstance(overage_budget_usd, bool) else None
     if budget is not None:
         if budget > 0:
-            return 'Report: allowance exhausted: USD %s needed; raise your overage budget with %s, or top up' % (
+            return 'Report: allowance exhausted: USD %s needed; raise your spending limit with %s, or top up' % (
                 needed, call)
-        return 'Report: allowance exhausted: USD %s needed; top up, or set an overage budget with %s' % (needed, call)
+        return 'Report: allowance exhausted: USD %s needed; top up, or set a spending limit with %s' % (needed, call)
     if isinstance(admits, list) and 'allow_overage' not in admits:
-        return 'Report: allowance exhausted: USD %s needed; top up, or set an overage budget with %s' % (needed, call)
-    return 'Report: allowance exhausted: USD %s needed; set allow-overage or top up' % needed
+        return 'Report: allowance exhausted: USD %s needed; top up, or set a spending limit with %s' % (needed, call)
+    return 'Report: allowance exhausted: USD %s needed; allow additional charges in the workflow settings, or top up' % needed
 
 
 # serve-019 (DD-072 Addendum 10): the allowance line a check response's `usage` block adds when a threshold is crossed
@@ -694,7 +743,7 @@ def usage_notice_lines(block):
                 _money(ln.get('used_usd'), 2), _money(ln.get('included_usd'), 2), owed))
             continue
         if ln.get('past_limit') == 'hard_stop':
-            past = 'hard stop (overage budget USD %s)' % _money(ln.get('overage_budget_usd') or 0.0, 2)
+            past = 'requests stop at the spending limit of USD %s' % _money(ln.get('overage_budget_usd') or 0.0, 2)
         else:
             margin = ln.get('margin') if isinstance(ln.get('margin'), (int, float)) else 0.2
             past = 'metered at cost x %s' % ('%g' % (1 + float(margin)))   # ASCII, as the docs write it
@@ -704,12 +753,12 @@ def usage_notice_lines(block):
     # issue #5415 (F3): the account's post-paid overage nearing its budget, said once (every monthly line carries it)
     budget = next((ln for ln in lines.values() if isinstance(ln, dict) and ln.get('overage_crossed') is True), None)
     if budget is not None:
-        out.append('Overage budget: %s %% used (USD %s of %s); resets %s; past the budget: hard stop' % (
+        out.append('Spending limit beyond the allowance: %s %% used (USD %s of %s); resets %s; past the budget: hard stop' % (
             budget.get('overage_percent') if type(budget.get('overage_percent')) is int else '?',
             _money(budget.get('overage_used_usd'), 2), _money(budget.get('overage_budget_usd'), 2), when))
     spend = block.get('budget') if isinstance(block, dict) else None
     if isinstance(spend, dict) and spend.get('crossed') is True:     # issue #3078: 80 % of allowance + budget, once
-        out.append('Allowance and overage budget: %s %% used (USD %s of %s); resets %s; past it, requests are refused '
+        out.append('Combined allowance and spending limit: %s %% used (USD %s of %s); resets %s; past it, requests are refused '
                    'until the reset unless you raise the budget (PATCH /v1/account)' % (
                        spend.get('percent') if type(spend.get('percent')) is int else '?',
                        _money(spend.get('spent_usd'), 2), _money(spend.get('limit_usd'), 2), when))
@@ -768,9 +817,13 @@ DEAD_END_ACTIONS = ('state it in requirements.md', 'Supply a trusted adapter bin
 HTTP_TLS_BOUND_FIELD = 'tls.status'
 HTTP_TLS_BOUND_ACTION = 'TLS is outside this profile (a captured head carries no TLS session); nothing to do'
 HTTP_TLS_BOUND_OWNER = 'symbolia'
-HTTP_TLS_BOUND_NEEDS = 'a live capture with TLS (issue #2181)'
+HTTP_TLS_BOUND_NEEDS = 'a live capture with TLS'
 # Issue #4329: the green meaning sentence's "mostly because" when the top entry is that bound (`_meaning_line`)
 HTTP_TLS_BOUND_BECAUSE = 'TLS is outside this profile (a captured head carries no TLS session)'
+# STEP-WORDS-1: on the new core's road the kernel's claim carries no case, so the bound is keyed on the rule: the three
+# rules of the profile's TLS machine (M2, serve/profiles/http-observed-baseline.json `machine_words`), each reading only
+# `tls.*` facts (serve/http_facts.py FIELDS), which a captured head never carries
+HTTP_TLS_BOUND_RULES = ('HTTP-TLS10-NEGOTIATION', 'HTTP-TLS11-NEGOTIATION', 'HTTP-TLS-SESSION-FACTS')
 
 
 def profile_bound(entry):
@@ -837,8 +890,8 @@ def warning_texts(envelope):
 
 
 WARNING_TITLES = {'endpoint_non_success': 'Assure endpoint', 'known_limit': 'Assure known limit',
-                  'declared_ignored': 'Assure declaration key ignored',
-                  'dynamic_registration': 'Assure dynamic registration'}
+                  'declared_ignored': 'Assure declaration key ignored', 'dynamic_registration': 'Assure dynamic registration',
+                  'declaration_not_read': 'Assure declaration not read', 'stored_methods_not_evaluated': 'Assure stored method not evaluated'}
 
 
 def warning_items(envelope):
@@ -846,6 +899,17 @@ def warning_items(envelope):
     env = envelope if isinstance(envelope, dict) else {}
     w = env.get('warnings')
     return [(w_.get('kind'), warning_text(w_)) for w_ in w if _shown_warning(w_)] if isinstance(w, list) else []
+
+
+WARNING_LINE = '- Warning: %s'
+
+
+def pr_warning_lines(env):
+    """Print the stored-method warning in the job summary's format, followed by a blank line."""
+    for kind, text in warning_items(env):
+        if kind == 'stored_methods_not_evaluated':
+            return [WARNING_LINE % _esc_line(text), '']
+    return []
 
 
 # ---------- serve-016: the policy's tests and the verdict line (module docstring) ----------
@@ -856,6 +920,62 @@ REASON_WORDS = {'not_observed': 'a fact was not collected', 'missing_method': 'n
                 'not_observable_at_pin': 'not observable at collector pin',
                 'missing_baseline': 'no pinned baseline for major', 'needs_intent': 'depends on what the system is for',
                 'representation': 'the input could not be represented'}
+DJANGO_NON_SESSION_ACTION = ('This model contains no non-session credential. If the app accepts a token, identify its actual '
+                             'type and issuer in the declaration and resubmit. Otherwise applicability remains unestablished.')
+# UNREAD-SENTENCE-1: the reason class of a claim the check did not reach a decision on, written beside the obligation in
+# `readings` (serve/kernel_status.py NOT_DECIDED_ROWS). It names no cause, no owner and no action: every road of its class
+# reads the one sentence, true of each.
+NOT_DECIDED = 'not_decided'
+NOT_DECIDED_WORDS = 'the check did not reach a decision on this rule'
+# The green opening where any not-established row is of the class: only the decided checks found no contradiction.
+NOT_DECIDED_OPENING = 'No decided check found a contradiction in your %s.'
+NOT_DECIDED_OTHERS = 'The other %d could not be completed; each is listed below.'
+NOT_DECIDED_COLLAPSE = 'These %d rules were not decided: '
+NOT_DECIDED_MAPPED = ' — matched to: '
+NOT_DECIDED_MAPPED_PR = ' · matched to: '
+# STATUS-TRUTH-1: the two classes of a new-core claim that serve/kernel_status.py `kernel_class` reads. A rule the core
+# has not built (NOT_BUILT): no input changes it, Symbolia's, no step. A rule part of whose input was not read
+# (PART_UNREAD): where the claim names the place in its own words the row names it (LOCATED_STEP) and the step is the
+# customer's; where it names none, the row says so and stays Symbolia's. Neither is "a later profile version".
+NOT_BUILT = 'not_built'
+# COLLECTED-REPRESENTATION-YELLOW-1b: the core's reason on a row of the class NOT_BUILT (serve/kernel_status.py
+# NOT_BUILT_KEYS, read here as _BESIDE_MEMBER reads BESIDE, so the Action's closure of this file is unchanged)
+NOT_BUILT_REASON = 'unit_not_built'
+PART_UNREAD = 'part_unread'
+NOT_BUILT_WORDS = 'Assure does not decide this rule on this profile yet; no input changes that'
+PART_UNREAD_WORDS = ('part of the input this rule reads was missing, withheld or unreadable, and Assure cannot yet name '
+                     'which part')
+PART_UNREAD_NAMED_WORDS = 'part of the input this rule reads was not read; the step names the place'
+NOT_BUILT_HEADING = 'Not decided on this profile yet'
+PART_UNREAD_HEADING = 'Part of the input not read'
+# STATUS-TRUTH-2: a claim the footing rule turned (serve/kernel_status.py NOT_FOOTED; its reason premise_unfooted or
+# reading_below_asked) is withheld as missing_method and reads its cause's own words: the sentence the list of rules
+# not decided already gives that cause (NOT_DECIDED_REASONS), as a class's words. Symbolia's; no step; it stands with
+# the rules not decided on this profile yet. Never "a later profile version".
+NOT_FOOTED = 'not_footed'
+NOT_FOOTED_WORDS = {'premise_unfooted': 'the premise of this rule is not yet footed; that is for Assure to do',
+                    'reading_below_asked': ('the reading Assure made of this rule falls short of what the rule asks; '
+                                            'that is for Assure to do'),
+                    # RE-PIN-PREP-1: the core's reason from aca40679 (ANSWER-WORDS.json), its neighbour's form
+                    'read_back_unchecked': ('Assure could not check back the reading it made of this rule; that is for '
+                                            'Assure to do')}
+KERNEL_CLASSES = (NOT_BUILT, PART_UNREAD, NOT_FOOTED)
+LOCATED_STEP = '%s line %d: %s'
+LOCATED_PLACE = '%s line %d'
+LOCATED_MORE = ' (and %d more in the proof tree)'
+
+
+def located_step(causes):
+    """The step a PART_UNREAD row names from its reading's located causes (serve/kernel_status.py `located_causes`):
+    the first as '<path> line <n>: <work>', the count of any others after it; where that would pass CAP, the place
+    alone. None where there is no cause."""
+    causes = [c for c in causes or () if isinstance(c, dict)]
+    if not causes:
+        return None
+    first = causes[0]
+    more = LOCATED_MORE % (len(causes) - 1) if len(causes) > 1 else ''
+    whole = LOCATED_STEP % (first['path'], first['line'], first['work']) + more
+    return whole if len(whole) <= CAP else LOCATED_PLACE % (first['path'], first['line']) + more
 CLASS_ACTIONS = {'missing_method': 'a method is a later profile version',
                  'missing_baseline': 'pin the baseline (Symbolia)', 'needs_intent': 'state it in requirements.md',
                  'representation': 're-collect with the pinned collector',
@@ -869,6 +989,17 @@ NO_COLLECTOR_REPRESENTATION = {
     # Issue #794: no server is contacted; the input is the repository and raw/declaration.json themselves
     'python-auth-declared-model': 'rewrite the registration the reason names as a static route registration, or move '
                                   'it outside app_roots, and resubmit the repository and declaration'}
+# NEXT-STEP-MENDS-1 (G2): on the new core's road (the readings carry `kernel_run`) the declared PostgreSQL road hands the
+# core raw/declaration.json beside the collected files (serve/kernel_pin.py, its contract row's `declaration` and
+# `input`), and a `representation` word there can come from either: a declaration member absent or outside the form a
+# rule reads (OpenPremise e2d51cdf kernel/src/pd/tls/mod.rs `tls_floor`, `key_file_mode`, `key_owner`; pd/hba/mod.rs an
+# intended flow's method or address) or a collected value (an access-file line, a release). The claim names neither
+# (that profile's claims table keys no answer item), so the step is true of both and names no cause it cannot see.
+# Re-collecting cannot change a declaration, which the collector never writes. The earlier road keeps its words.
+KERNEL_REPRESENTATION = {
+    'postgresql-declared-model': 'a value this rule reads, in raw/declaration.json or a collected file, is missing or '
+                                 'in a form the check does not read; add or correct it and send the check again '
+                                 '(DECLARATIONS.md lists each declaration member)'}
 REASON_CLIP = 200
 _STRUCTURAL_REASON_CLIP = 1024
 _PYTHON_INPUT_ACTION = 'review the repository or declaration input the reason names and resubmit'
@@ -1113,7 +1244,7 @@ def _pr_row_stays(env, row, written, read):
     if row.get('machine') not in read or written:
         return False
     cls = _pr_reason_class(env, row)
-    return not (cls == 'vacuous' or CLASS_OWNERS.get(cls) == 'symbolia')
+    return not (cls in ('vacuous', NOT_BUILT, NOT_FOOTED) or CLASS_OWNERS.get(cls) == 'symbolia')  # as pr_reading's quiet
 
 
 def coverage_names(envelope):
@@ -1155,6 +1286,13 @@ def _clip_entries(text, n):
     return (cut[:cut.rindex(' ')] if ' ' in cut else cut) + ' …'
 
 
+def kernel_representation_step(profile_id, readings):
+    """NEXT-STEP-MENDS-1 (G2): the `representation` step of `profile_id` on the new core's road (`readings` carry
+    `kernel_run`), from KERNEL_REPRESENTATION; None on the earlier road and for any profile it does not list."""
+    run = readings.get('kernel_run') if isinstance(readings, dict) else None
+    return KERNEL_REPRESENTATION.get(profile_id) if isinstance(run, dict) else None
+
+
 def representation_action(profile_id=None, reason=None, files=()):
     """The next step of a `representation` row for the profile `profile_id` (None or unlisted: the engine-wide text).
     For a profile of NO_COLLECTOR_REPRESENTATION, `reason` (the row's own reason, clipped to REASON_CLIP) follows the
@@ -1178,6 +1316,145 @@ def representation_action(profile_id=None, reason=None, files=()):
         # without it the module stays 'module <name>', as `refusal_words` says)
         return '%s; %s' % (refusal_words(original, files), _refusal_pointer(entries))
     return '%s: %s' % (pointer, words) if words else pointer
+
+
+# STEP-WORDS-1: the python-auth step of a `representation` row on the new core's road, whose reason is the kernel's
+# code and names no input: _PYTHON_INPUT_ACTION without "the reason names" (the scope reader's finding, DESIGN.md 2)
+_PYTHON_KERNEL_INPUT_ACTION = 'review the repository or declaration input and resubmit'
+
+
+# STEP-WORDS-1 (the form reader's conditions on #8847): words keyed on the kernel's code and the word beside it, where
+# the class's own are not true of the pair; each listed in the unit's DESIGN.md with its nearest neighbour.
+# `KERNEL_PAIR_WORDS` in place of PR_UNCHECKED_WORDS['representation'] ("the check could not read this part in the form
+# it is written": nothing was read in a wrong form); `KERNEL_PAIR_STEPS` in place of the class's step. The interpreter
+# step is the kernel's own work for the reason, word for word (claims.rs WORK_NOT_LOOKED_AT, 74dcaf17:846).
+_PY = 'python-auth-declared-model'
+_REQUIREMENT_LINE_STEP = ('write this requirement in requirements.md again as one sentence of its kind that names '
+                          'every value')
+KERNEL_PAIR_WORDS = {
+    (_PY, 'answer_word', 'holds_on_assumed_machinery'):
+        'outside code receives the application, and your declaration states no machinery condition for it',
+    (_PY, 'interpreter_files_not_looked_at', None):
+        'your declaration states no Python release, and the files that would name it were not looked at',
+    # LOCK-DISAGREEMENT-READ-1 (entry-2's ruling 136383, set A): the core withheld the rule because the declaration and
+    # the lock file name different releases of a package it rests on (serve/kernel_status.py CAUSE_BESIDE)
+    (_PY, 'premise_unfooted', 'pysyn.pinned_package_version_disagrees'):
+        ('your declaration and your lock file name different releases of a package this rule rests on, so Assure '
+         'leaves the rule undecided'),
+    # DECLARATION-JUDGE-1 (set A; the meaning reviewer's 136453 item 5): the core's answer word for an application of a
+    # shape this profile does not read yet (serve/kernel_status.py: missing_method, ours), read on every surface
+    (_PY, 'answer_word', 'folder_not_a_tried_application'):
+        'the application in this folder is not written in a form this profile reads yet, so no rule is decided'}
+# FINAL-SERIES-1 (the meaning reviewer's ruling, entry-2's bus record 136187): the Python interpreter turn's step, from
+# one source for both floors so the two cannot drift. NEXT-STEP-MENDS-1's INTERPRETER_RELEASE_STEP (206 characters) is
+# the head and the tail; the pair's step for interpreter_files_not_looked_at adds the one clause (244 characters), and
+# on the strict floor, where files not looked at would give only an assumed release, the step is
+# INTERPRETER_RELEASE_STEP without it (representation_step).
+_RELEASE_STEP_HEAD = ('state the Python release your app runs on, as three numbers such as 3.12.4, in your declaration '
+                      '(.assure/declaration.json with the Action, raw/declaration.json with the API)')
+_RELEASE_STEP_FILES = ', or send the files it did not look in'
+_RELEASE_STEP_TAIL = '; DECLARATIONS.md names the field'
+_PY_NOT_LOOKED_AT = (_PY, 'interpreter_files_not_looked_at', None)
+KERNEL_PAIR_STEPS = {
+    _PY_NOT_LOOKED_AT: _RELEASE_STEP_HEAD + _RELEASE_STEP_FILES + _RELEASE_STEP_TAIL,
+    # the act is the requirement line (claims.rs 727-733); unreachable while Assure hands the kernel no reading grades
+    ('postgresql-declared-model', 'reading_below_asked', None): _REQUIREMENT_LINE_STEP,
+    (_PY, 'reading_below_asked', None): _REQUIREMENT_LINE_STEP,
+    # LOCK-DISAGREEMENT-READ-1 (136383, set A): shown after the core's own sentence where the road carries it
+    # (representation_step)
+    (_PY, 'premise_unfooted', 'pysyn.pinned_package_version_disagrees'): 'Make the two releases agree.'}
+# serve/kernel_status.py BESIDE, and (LOCK-DISAGREEMENT-READ-1) CAUSE_BESIDE, whose member the Python road writes on the
+# entry only where a row keys the claim by its cause's construct, with the core's sentence beside it as _CAUSE_WORK
+# (serve/kernel_answer_python.py CAUSE_WORK) where it passed the guard
+_BESIDE_MEMBER = {'answer_word': 'answer_word', 'answer_uncertain': 'answer_reason',
+                  'premise_unfooted': 'cause_construct'}
+_CAUSE_MEMBERS = ('cause_construct',)
+_CAUSE_WORK = 'cause_work'
+
+
+def kernel_pair(profile_id, readings, row):
+    """STEP-WORDS-1: (profile, code, word beside it) of a row whose reason is the kernel's code (`reason_code`), the
+    word read from its readings entry by the member serve/kernel_status.py BESIDE names; None for any other row."""
+    code = reason_code(readings, row)
+    if code is None:
+        return None
+    entry = _pr_reading_ob({'readings': readings}, row) or {}
+    member = _BESIDE_MEMBER.get(code)
+    beside = entry.get(member) if member else None
+    return profile_id, code, beside if isinstance(beside, str) else None
+
+
+def kernel_pair_words(env, row):
+    """NOT-DECIDED-PAIR-WORDS-1: the plain words KERNEL_PAIR_WORDS keeps for a row's kernel pair (`kernel_pair`), or
+    None. The one lookup the pull-request comment (`_pr_unchecked_words`) and the list of rules not decided
+    (`rules_not_decided`) both read, so the two surfaces cannot drift."""
+    return KERNEL_PAIR_WORDS.get(kernel_pair(env.get('profile'), env.get('readings'), row))
+
+
+def kernel_cause_pair_words(env, entry):
+    """LOCK-DISAGREEMENT-READ-1: `kernel_pair_words` of the row a not-established entry ({machine, id}) stands for,
+    where its reading entry carries a member of _CAUSE_MEMBERS (the status table keyed it by its cause's construct);
+    else None, so every other entry's reason words are as before."""
+    if not isinstance(env, dict) or not isinstance(entry, dict):
+        return None
+    row = next((r for r in _rows(env) if r.get('machine') == entry.get('machine') and r.get('id') == entry.get('id')),
+               None)
+    reading = _pr_reading_ob(env, row) if row is not None else None
+    if not isinstance(reading, dict) or not any(isinstance(reading.get(m), str) for m in _CAUSE_MEMBERS):
+        return None
+    return kernel_pair_words(env, row)
+
+
+def entry_pair_words(env, entry):
+    """DECLARATION-JUDGE-1: `kernel_pair_words` of the row a not-established entry ({machine, id}) stands for, or
+    None; the reason words of an entry of a class other than representation read it (`reason_words`)."""
+    if not isinstance(env, dict) or not isinstance(entry, dict):
+        return None
+    row = next((r for r in _rows(env) if r.get('machine') == entry.get('machine') and r.get('id') == entry.get('id')),
+               None)
+    return kernel_pair_words(env, row) if row is not None else None
+
+
+def kernel_work(readings, row):
+    """STEP-WORDS-1: the kernel's own `answer_item.work` the road carried on the row's entry, a non-empty text, or
+    None."""
+    item = (_pr_reading_ob({'readings': readings}, row) or {}).get('answer_item')
+    work = item.get('work') if isinstance(item, dict) else None
+    return work.strip() if isinstance(work, str) and work.strip() else None
+
+
+def _premise_floor(readings):
+    """The premise floor of the new core's run the readings carry (`kernel_run.premise_floor`, as kernel_premise_lines
+    reads it), or None: no run, or no floor stated, is the general case."""
+    run = readings.get('kernel_run') if isinstance(readings, dict) else None
+    return run.get('premise_floor') if isinstance(run, dict) else None
+
+
+def representation_step(profile_id=None, readings=None, row=None):
+    """STEP-WORDS-1: the next step of a `representation` row on the new core's road. A cause-specific step
+    carries the kernel's guarded claim sentence when it fits. Other rows use `answer_item.work` where available,
+    then the pair's step (`KERNEL_PAIR_STEPS`), then the profile or class fallback."""
+    if row is not None:
+        pair = kernel_pair(profile_id, readings, row)
+        step = KERNEL_PAIR_STEPS.get(pair)
+        if step is not None and pair[1] == 'premise_unfooted':
+            # LOCK-DISAGREEMENT-READ-1 (136383): the guarded claim sentence and its step take precedence over the
+            # generic answer item's work.
+            work = (_pr_reading_ob({'readings': readings}, row) or {}).get(_CAUSE_WORK)
+            joined = '%s %s' % (work, step) if isinstance(work, str) and work else None
+            return joined if joined is not None and len(joined) <= CAP else step
+        work = kernel_work(readings, row)
+        if work is not None:
+            return work
+        if step is not None and pair == _PY_NOT_LOOKED_AT and _premise_floor(readings) == 'strict':
+            return INTERPRETER_RELEASE_STEP          # FINAL-SERIES-1 (136187): strict, no "or send the files" clause
+        if step is not None:
+            return step
+    if profile_id == _PY:
+        return _PYTHON_KERNEL_INPUT_ACTION
+    # FINAL-SERIES-1 row 233 (entry-2's ruling 136185, choice C): where the chain has no step of its own for the row,
+    # the class's fallback gives way to NEXT-STEP-MENDS-1's step for the profile on the new core's road
+    return kernel_representation_step(profile_id, readings) or representation_action(profile_id)
 
 
 def _refusal_pointer(entries):
@@ -1472,7 +1749,164 @@ def could_not_look(envelope):
     if sc is not None and not sc['observed']:
         return True
     m = _machines(env)
-    return m is not None and not m['read']
+    return m is not None and (not m['read'] or not decided_rows(env))
+
+
+def decided_rows(envelope):
+    """The rows that decide a rule: a row of a verdict status, vacuous included, on a machine that was read, that is
+    not turned (`turned`). A vacuous row decides its rule: nothing in the change fell in its scope (the chief of
+    staff's reading B), but only while no other rule went undecided: when the only such rows are vacuous and any other
+    obligation row decided no rule, none of them decides (VACUOUS-ONLY-NO-READING-1, the Director's (c) as the chief
+    of staff's 131028 reads it). A run with none of them reached no reading of the change, whatever its rows say: it
+    takes the no-reading road in full (`could_not_look`: exit 3, yellow), never a clean pass and never a stop."""
+    env = envelope if isinstance(envelope, dict) else {}
+    read, deciding = _read_set(env), _verdicts(env)
+    rows = [r for r in _rows(env) if r.get('status') in deciding and r.get('machine') in read and not turned(r)]
+    if any(r.get('status') != 'vacuous' for r in rows):
+        return rows
+    kept = {id(r) for r in rows}
+    if any(id(r) not in kept and not is_machine_refusal(r) for r in _rows(env)):
+        return []
+    return rows
+
+
+# COLLECTED-REPRESENTATION-YELLOW-1: the file an upload of collected files carries (the collector's side file)
+COLLECTED_SIDE_FILE = 'raw/COLLECTION-SIDECAR.json'
+REPRESENTATION = 'representation'
+
+
+def collected_unrepresented(envelope):
+    """COLLECTED-REPRESENTATION-YELLOW-1 (the meaning reviewer's 136280 item 2; RULINGS-17 items 6 to 10): True for an
+    answer of the new core's road (`_kernel_road`) over collected files (the upload's `input.files` names
+    COLLECTED_SIDE_FILE) whose rules the core tried are at least one and each `representation` and not turned, on a
+    profile with no core-road representation step of its own (`kernel_representation_step` None: declared
+    PostgreSQL's representation can come from its declaration, which re-collecting cannot change). A rule the core
+    tried is an obligation row that is neither vacuous, nor a machine's refusal, nor of the class NOT_BUILT: a rule the
+    core has not built says nothing about the customer's files (RULINGS-19 item 1). The class is read from the row's
+    own reason, the core's word NOT_BUILT_REASON (its status is missing_method; its not-established entry may carry
+    another class: the status table classes HBA-6's not_observable_at_pin on observed PostgreSQL). The core could not
+    read the collected files as collected, so the run takes the yellow road's own words (`could_not_look`), never
+    "decided no rule". Made from the core's statuses and the envelope's own fields; no `a0` is read or set."""
+    env = envelope if isinstance(envelope, dict) else {}
+    if not _kernel_road(env) or kernel_representation_step(env.get('profile'), env.get('readings')) is not None:
+        return False
+    files = env.get('input').get('files') if isinstance(env.get('input'), dict) else None
+    if not any(isinstance(f, dict) and f.get('path') == COLLECTED_SIDE_FILE for f in files or ()):
+        return False
+    tried = [r for r in _rows(env) if not is_machine_refusal(r) and r.get('status') != 'vacuous'
+             and r.get('reason') != NOT_BUILT_REASON]
+    return bool(tried) and all(r.get('status') == 'representation' and not turned(r) for r in tried)
+
+
+def decided_no_rule(envelope):
+    """True when the run read its machines and decided no rule (`decided_rows` empty), the gate did not stop it and a
+    selected scope observed its units: the road `could_not_look` takes for a run that looked and reached no reading,
+    whose words say so (NO_RULE_DECIDED_WORDS) in the place of "nothing could be read".
+    COLLECTED-REPRESENTATION-YELLOW-1: False for a run whose collected files the core could not represent
+    (`collected_unrepresented`), which reads the yellow road's words."""
+    env = envelope if isinstance(envelope, dict) else {}
+    m = _machines(env)
+    sc = _scope(env)
+    return (m is not None and bool(m['read']) and not gate_stopped(env) and not (sc is not None and not sc['observed'])
+            and not decided_rows(env) and not collected_unrepresented(env))
+
+
+def all_vacuous(envelope):
+    """True when the run has obligation rows and every one is a vacuous reading, not turned, on a machine that was
+    read: a decided answer (green, exit 0) in which nothing in the change fell in the scope of a rule (the chief of
+    staff's reading B). Its headline, step and meaning sentence say so (ALL_VACUOUS_*)."""
+    env = envelope if isinstance(envelope, dict) else {}
+    rows = [r for r in _rows(env) if not is_machine_refusal(r)]
+    read = _read_set(env)
+    return bool(rows) and all(r.get('status') == 'vacuous' and r.get('machine') in read and not turned(r) for r in rows)
+
+
+ALL_VACUOUS_HEADLINE = 'Nothing in this change falls in the scope of the rules Assure reads.'
+ALL_VACUOUS_STEP = ('No action from this run: every rule Assure reads had nothing in this change to apply to; this says '
+                    'nothing about anything outside those rules.')
+ALL_VACUOUS_MEANING = ('Nothing in your %s falls in the scope of the rules Assure reads, so each rule had nothing to '
+                       'apply to.')
+# The summary's top action on the road of a run that decided no rule (`check_summary.build_summary`): the rules not
+# decided, each with its reason where the row records one (reader-4's 131043); the run details when none is listed
+NO_RULE_DECIDED_TOP_ACTION = "Read the rules Assure did not decide, with each rule's reason where recorded."
+NO_RULE_DECIDED_TOP_ACTION_EMPTY = 'Read the run details: no rule was decided.'
+
+
+# The words of that road: the yellow line's reason and action ('<reason>; <action>', `_could_not_look_words`), the
+# meaning sentence under it, and the policy line of the agents' reading.
+NO_RULE_DECIDED_WORDS = ('no rule decided: Assure decided no rule; each rule it did not decide is listed below, with '
+                         'its reason where recorded')
+NO_RULE_DECIDED_MEANING = 'Assure read the %s and decided no rule, so nothing below is a finding about your %s. %s'
+NO_RULE_DECIDED_POLICY = 'No reading: Assure decided no rule, so the job stops with exit %s.'
+
+
+# The reason a rule was not decided, from the kernel's own cause on the row, and the words for a row whose claim
+# carries none. Each turned cause is Assure's to finish, so none asks anything of the customer and none has a next step.
+NOT_DECIDED_REASONS = {
+    'premise_unfooted': ('The premise of this rule is not yet footed. That is for Assure to do; nothing is asked of '
+                         'you.'),
+    'reading_below_asked': ('The reading Assure made of this rule falls short of what the rule asks. That is for '
+                            'Assure to do; nothing is asked of you.'),
+    'read_back_unchecked': ('Assure could not check back the reading it made of this rule. That is for Assure to do; '
+                            'nothing is asked of you.'),
+}
+NOT_DECIDED_NO_CAUSE = 'Assure did not decide this rule.'
+NOT_DECIDED_HEAD = 'Rules Assure did not decide'
+
+
+def rules_not_decided(envelope):
+    """One {machine, id, reason, next_step} per obligation row that decided no rule (`decided_rows`), in row order:
+    the reason from the kernel's cause on the row (NOT_DECIDED_REASONS), else NOT_DECIDED_NO_CAUSE; next_step None, as
+    no cause carried today has a step that would make the rule decidable. A vacuous row on a read machine (nothing to
+    check) and a machine's own refusal line are not listed. COLLECTED-REPRESENTATION-YELLOW-1: on the new core's road a
+    row whose not-established entry is `representation` reads that class's words as a sentence and the entry's own step
+    (was: NOT_DECIDED_NO_CAUSE and no step); NOT-DECIDED-PAIR-WORDS-1: where its kernel pair has plain words
+    (`kernel_pair_words`, the pull-request comment's own lookup), those words in their place."""
+    env = envelope if isinstance(envelope, dict) else {}
+    read = _read_set(env)
+    deciding = {id(r) for r in decided_rows(env)}
+    # STATUS-TRUTH-1: a row whose not-established entry is of a class serve/kernel_status.py `kernel_class` reads gives
+    # that class's sentence, and a named place as its step; COLLECTED-REPRESENTATION-YELLOW-1: and on the new core's
+    # road, a representation entry
+    stepped = (NOT_BUILT, PART_UNREAD, REPRESENTATION) if _kernel_road(env) else (NOT_BUILT, PART_UNREAD)
+    classed = {(e.get('machine'), e.get('id')): e for e in env.get('not_established') or ()
+               if isinstance(e, dict) and e.get('reason_class') in stepped}
+    out = []
+    for r in _rows(env):
+        if id(r) in deciding or is_machine_refusal(r) or (r.get('status') == 'vacuous' and r.get('machine') in read):
+            continue
+        cause = r.get('reason') if isinstance(r.get('reason'), str) else None
+        reason, step = NOT_DECIDED_REASONS.get(cause, NOT_DECIDED_NO_CAUSE), None
+        e = classed.get((r.get('machine'), r.get('id')))
+        if e is not None:
+            step = e.get('action') if isinstance(e.get('action'), str) and e.get('action') else None
+            reason = _sentence((kernel_pair_words(env, r) or REASON_WORDS[REPRESENTATION])
+                               if e['reason_class'] == REPRESENTATION
+                               else NOT_BUILT_WORDS if e['reason_class'] == NOT_BUILT
+                               else PART_UNREAD_NAMED_WORDS if step else PART_UNREAD_WORDS)
+        elif kernel_pair_words(env, r) is not None:     # DECLARATION-JUDGE-1: a pair of another class, its own words
+            reason = _sentence(kernel_pair_words(env, r))
+        out.append({'machine': r.get('machine'), 'id': r.get('id'), 'reason': reason, 'next_step': step})
+    return out
+
+
+def rules_not_decided_lines(envelope):
+    """The job summary's lines for the verdict's `rules_not_decided`: a heading, then "- <name> (<id>): <reason>" per
+    rule, with " Next step: <step>" only where one is set; [] when the verdict lists none."""
+    env = envelope if isinstance(envelope, dict) else {}
+    entries = [e for e in env.get('rules_not_decided') or () if isinstance(e, dict)]
+    if not entries:
+        return []
+    out = ['### %s' % NOT_DECIDED_HEAD, '']
+    for e in entries:
+        ob_id = e.get('id')
+        name = (_pr_words(env, ob_id, 'short_name') or _pr_phrase(env, ob_id)) if isinstance(ob_id, str) else None
+        name = name.strip().rstrip('.') if isinstance(name, str) and name.strip() else None
+        words = '%s (%s): %s' % (_clip(name) if name else 'Rule', _clip(ob_id), e.get('reason') or NOT_DECIDED_NO_CAUSE)
+        if isinstance(e.get('next_step'), str) and e['next_step']:
+            words += ' Next step: %s' % e['next_step']
+        out.append('- %s' % _esc_line(words))
+    return out + ['']
 
 
 _VERDICTS_DEFAULT = ('holds', 'fails', 'deviates', 'vacuous')
@@ -1481,11 +1915,31 @@ _VERDICTS_DEFAULT = ('holds', 'fails', 'deviates', 'vacuous')
 KERNEL_WORD = 'kernel_word'
 TURNED_WORD = 'not_established'
 TURNED_STATUS = 'missing_method'
+INTERPRETER_CLOSER = 'On Enterprise: confirm the Python release used to run the application.'
+# NEXT-STEP-MENDS-1 (P-1): the step of a not-established row the interpreter item turned (its reason one of
+# claims_floor.INTERPRETER_TURNS, the claim carrying `assumed`). The core turns a claim at that item only where the
+# declaration states no release (OpenPremise e2d51cdf kernel/src/claims.rs interpreter_reading: no fact of
+# pysyn.declared_interpreter_release and no gap of its construct), and every Python stack's declaration states it in one
+# top-level member (kernel/src/pysyn/declared_release.rs MEMBER; three numbers), so stating it changes the row on every
+# plan. The member is named in plain words, as every line a python-auth customer reads names a declaration field
+# (issue #3118's rail; action/declaration_draft.py's phrase for it); DECLARATIONS.md names the field.
+INTERPRETER_RELEASE_STEP = _RELEASE_STEP_HEAD + _RELEASE_STEP_TAIL   # FINAL-SERIES-1: one source (136187)
+
+
+def interpreter_asks(work, row):
+    """NEXT-STEP-MENDS-1 (P-1): the step of a not-established python-auth row from its premise work `work`
+    (serve/envelope.py): INTERPRETER_CLOSER read as INTERPRETER_RELEASE_STEP where `row` carries `assumed` (an
+    interpreter turn), each other closer as it is, joined as before."""
+    assumed = isinstance(row, dict) and bool(row.get('assumed'))
+    return ' '.join(INTERPRETER_RELEASE_STEP if assumed and w == INTERPRETER_CLOSER else w for w in work)
 
 
 def turned(row):
     """A turned row: the rows in tests/serving/test_entry_switch_observed.py."""
-    return isinstance(row, dict) and row.get(KERNEL_WORD) == TURNED_WORD
+    return (isinstance(row, dict) and row.get(KERNEL_WORD) == TURNED_WORD
+            and row.get('status') in _VERDICTS_DEFAULT + ASSUMED_GRADES
+            and (row.get('reason') in ('premise_unfooted', 'reading_below_asked', 'read_back_unchecked', None, '')
+                 or (row.get('reason') == 'answer_word' and row.get('status') == 'vacuous')))
 
 
 TURNED_WORDS = label(TURNED_WORD)
@@ -1512,7 +1966,97 @@ def _verdicts(env):
 KEPT_READ_AS = 'not_observed'
 # REFUTATION-028-R4, R4-1: a met status on a read machine is never a disproof or a choice to stop, under any vocabulary
 # or fail-on (one kept on a refused machine is read as not observed: `kept_on_refused`; R5-5)
-MET = ('holds', 'vacuous')
+ASSUMED_HOLDS = ('holds_on_assumed_interpreter', 'holds_on_assumed_code')
+ASSUMED_DISPROVEN = ('disproven_on_assumed_interpreter', 'disproven_on_assumed_code')
+ASSUMED_GRADES = ASSUMED_HOLDS + ASSUMED_DISPROVEN
+GRADE_JOIN = ' and '                  # one requirement on two grades names both: "holds on assumed interpreter and ..."
+POSITIVE = ('holds',) + ASSUMED_HOLDS
+
+
+def assumed_grades(row):
+    """S2-1, KEY-RAILS node 3 (D-0484, D-0641: "The assumed grade is never shown as a plain holds"): every assumed
+    grade a requirement row carries, distinct, in the order of ASSUMED_GRADES: its `assumed_grades` member (made where
+    the row is made, serve/requirements.py `match`) and each of its details' `status`, so a row kept from before the
+    member reads the same; () for a row that carries none. A requirement row is a plain holds only when its state is
+    holds and this is empty. Every surface that shows, counts, lists or rolls up a requirement as holding asks it,
+    and nothing else decides it (tests/serving/test_assumed_requirement_surfaces.py holds every comparison of a state
+    with holds in serve/ to its site table)."""
+    r = row if isinstance(row, dict) else {}
+    member, details = r.get('assumed_grades'), r.get('details')
+    carried = [g for g in member if isinstance(g, str)] if isinstance(member, list) else []
+    carried += [d.get('status') for d in details if isinstance(d, dict) and isinstance(d.get('status'), str)] \
+        if isinstance(details, list) else []
+    return tuple(g for g in ASSUMED_GRADES if g in carried)
+
+
+def _held_on_assumed(rows):
+    """[(grades, [row])]: the requirement rows that hold on an assumed grade, each once under the grades it carries
+    (`assumed_grades`), in row order, the groups in the order of ASSUMED_GRADES; [] when none does."""
+    found = {}
+    for r in rows or ():
+        grades = assumed_grades(r) if isinstance(r, dict) and r.get('state') == 'holds' else ()
+        if grades:
+            found.setdefault(grades, []).append(r)
+    return sorted(found.items(), key=lambda item: [ASSUMED_GRADES.index(g) for g in item[0]])
+
+
+def grades_words(grades):
+    """The tree's own words for `grades` (`label`), joined: 'holds on assumed code', or both on one requirement."""
+    return GRADE_JOIN.join(label(g) for g in grades)
+
+
+def assumption_lines(row):
+    """Rule 2 (SERIES 2 mend 2; D-0641: "a holds under its own word with the one line beneath it"): the lines beneath a
+    row's assumed grades, each once, in order, plain, in the words the summary's "Named assumptions" print
+    (`kernel_premise_lines`): the row's own (an obligation reading), then each of its details' (a requirement row: every
+    obligation it matched, in the order it matched them; a compiled row: every child's, in order). One reading's lines:
+    "Assumes Python <release>." for an assumed interpreter, "<class> — <sentence> (<path:line>, ...)" for each piece of
+    assumed code, and the premise sentence an assumed-code reading states when it carries no assumed code (the Express
+    reading's form); [] for a row that carries none. Every surface that shows an assumed grade gives its lines from
+    here (tests/serving/test_assumed_several_obligations.py)."""
+    r = row if isinstance(row, dict) else {}
+    out = []
+    for reading in [r] + [d for d in (r.get('details') if isinstance(r.get('details'), list) else ())
+                          if isinstance(d, dict)]:
+        lines = []
+        interpreter = reading.get('assumed')
+        if isinstance(interpreter, dict):
+            release = interpreter.get('text')
+            lines.append('Assumes Python %s.' % release if release else
+                         'The Python interpreter release could not be established.')
+        for premise in reading.get('assumed_code') or ():
+            if isinstance(premise, dict) and isinstance(premise.get('places'), list):
+                places = ', '.join('%s:%s' % (p.get('path'), p.get('line')) for p in premise['places']
+                                   if isinstance(p, dict))
+                lines.append('%s — %s (%s)' % (premise.get('class'), premise.get('sentence'), places))
+        premise = reading.get('premise')
+        if (not reading.get('assumed_code') and reading.get('status') in ('holds_on_assumed_code', 'disproven_on_assumed_code')
+                and isinstance(premise, str) and premise.strip()):
+            lines.append(premise)
+        out += [line for line in dict.fromkeys(lines) if line not in out]
+    return out
+
+
+ROLLUP_HELD = 'holds for %d of %d checks'
+ROLLUP_GRADE = '; %d %s'
+ROLLUP_UNDECIDED = '; %d not decided yet'
+
+
+def rollup_words(words, undecided=False):
+    """Ruling T's roll-up sentence over a goal's or a compiled line's children, one word each (`holds`, the ASSUMED_HOLDS
+    grade a child holds on, or another state): 'holds for <plain> of <all> checks', then '; <n> <the grade's words>' for
+    each ASSUMED_HOLDS grade a child holds on, in that order, present only when non-zero, then with `undecided` '; <k>
+    not decided yet' for the rest. Rule 1 is the callers': a child's word is `holds` only where its state is holds and
+    `assumed_grades` returns nothing. proof_tree.rollup says it with `undecided`, serve/requirements_compiler.py
+    `rollup` without; assure/declare_proposal.rollup is its word-for-word copy for the drafter, which the package
+    boundary keeps apart (tests/engine/test_assure_boundary; test_proof_tree_goals_accept holds the two equal)."""
+    words = list(words)
+    held = words.count('holds')
+    graded = [(g, words.count(g)) for g in ASSUMED_HOLDS]
+    rest = len(words) - held - sum(n for _g, n in graded)
+    return (ROLLUP_HELD % (held, len(words)) + ''.join(ROLLUP_GRADE % (n, label(g)) for g, n in graded if n)
+            + (ROLLUP_UNDECIDED % rest if undecided and rest else ''))
+MET = POSITIVE + ('vacuous',)
 NOT_OBSERVED_STATUSES = ('not_observed', 'missing_premise')
 KEPT_WORDS = 'kept by the checker, read as not observed'
 
@@ -1662,7 +2206,7 @@ def red_findings(envelope):
     rows, read = _rows(env), _read_set(env)
     out = [('disproven', r.get('id'), r) for r in rows                    # R4-1: holds and vacuous never are
            if r.get('machine') in read and r.get('status') not in MET and not turned(r)
-           and (r.get('status') == 'fails' or (r.get('status') in named and r.get('status') in verdicts))]
+           and (r.get('status') in ('fails',) + ASSUMED_DISPROVEN or (r.get('status') in named and r.get('status') in verdicts))]
     # serve-077: a platform-owned disproof is listed after the customer's own, so the first line leads with theirs
     out = [f for f in out if not platform_owned(env, f[2])] + [f for f in out if platform_owned(env, f[2])]
     listed = {(r.get('machine'), r.get('id')) for _, _, r in out}
@@ -1674,7 +2218,7 @@ def red_findings(envelope):
     for i in bias.get('prove') or ():
         r = by_id.get(i)
         if r is not None and ((r.get('machine'), i) in listed
-                              or (r.get('status') == 'holds' and r.get('machine') in read)):
+                              or (r.get('status') in POSITIVE and r.get('machine') in read and not turned(r))):
             continue
         out.append(('not_proven', i, r))
     managed = provider_managed_keys(env)
@@ -1694,7 +2238,8 @@ def red_findings(envelope):
         key = (r.get('machine'), r.get('id'))
         if key in listed or (r.get('id') is not None and r.get('id') in named_ids) or key in managed:
             continue
-        if r.get('status') in named and (r.get('status') not in verdicts or turned(r)) and r.get('status') not in MET:
+        if r.get('status') in named and r.get('status') not in verdicts and not turned(r) \
+                and r.get('status') not in MET:                      # a turned row is never filed as chosen
             out.append(('chosen', r.get('id'), r))
         elif kept_on_refused(env, r) and named & set(NOT_OBSERVED_STATUSES):        # R3-1 (i)
             out.append(('chosen', r.get('id'), dict(r, status=KEPT_READ_AS)))
@@ -1727,16 +2272,18 @@ def binding_reason(envelope, finding):
     if isinstance(row, dict) and row.get('requirement') is not None and kind == 'not_proven':
         return 'not_proven'                        # serve-019: a prove-class requirement binds as its obligation does
     read = _read_set(env)
-    held = {r.get('id') for r in _rows(env) if r.get('status') == 'holds' and r.get('machine') in read}
+    held = {r.get('id') for r in _rows(env)
+            if r.get('status') in POSITIVE and r.get('machine') in read and not turned(r)}
+    named_failure = status in named or (status in ASSUMED_DISPROVEN and 'fails' in named)
     # REFUTATION-028-R6, R6-1: the prove branch only when the obligation holds on no read machine
     if ob_id is not None and ob_id in _prove_ids(env) and ob_id not in held:
-        return 'disproven' if kind == 'disproven' and status in named else 'not_proven'
+        return 'disproven' if kind == 'disproven' and named_failure else 'not_proven'
     if not named and STRICT not in (pol.get('fail_on') or ()):
         return None
     if kind == 'disproven':
         if platform_owned(env, row):                 # serve-077 (3817 point 1): someone else's disproof never binds
             return None
-        return 'disproven' if status in named else None
+        return 'disproven' if named_failure else None
     return dict(EXIT_REASONS).get(kind)
 
 
@@ -1821,6 +2368,20 @@ def reason_words(entry, envelope=None):
     'collect <locator>'; LOCATOR_FALLBACK_WORDS in the locator's place when the action is the fallback, issue #652),
     "no pinned baseline for major <n>" (from the envelope's version pins), or the class's fixed words."""
     cls = entry.get('reason_class') if isinstance(entry, dict) else None
+    if cls == NOT_DECIDED:                       # UNREAD-SENTENCE-1: no cause named
+        return NOT_DECIDED_WORDS
+    if cls == NOT_BUILT:                                 # STATUS-TRUTH-1: its own words, as NOT_DECIDED's
+        return NOT_BUILT_WORDS
+    if cls == PART_UNREAD:                               # the claim names the place, or it does not
+        return PART_UNREAD_NAMED_WORDS if entry.get('action') else PART_UNREAD_WORDS
+    if cls == NOT_FOOTED:                                # STATUS-TRUTH-2: its cause's own words
+        return NOT_FOOTED_WORDS.get(entry.get('reason'), NOT_DECIDED_WORDS)
+    if cls == REPRESENTATION:                            # LOCK-DISAGREEMENT-READ-1: a pair keyed by its cause's
+        words = kernel_cause_pair_words(envelope, entry)     # construct reads the words the list and the comment read
+        if words is not None:
+            return words
+    elif entry_pair_words(envelope, entry) is not None:  # DECLARATION-JUDGE-1: a pair of another class reads its words
+        return entry_pair_words(envelope, entry)
     words = REASON_WORDS.get(cls, REASON_WORDS['representation'])
     if cls == 'not_observed':
         if profile_bound(entry):                 # issue #3222: no locator to collect; the bound itself
@@ -1835,6 +2396,10 @@ def reason_words(entry, envelope=None):
         pin = ((envelope or {}).get('bias') or {}).get('collector_pin')
         return '%s %s' % (words, _clip(pin) if isinstance(pin, str) else '(no collector pin is registered for this profile)')
     if cls == 'missing_baseline':
+        env = envelope if isinstance(envelope, dict) else {}
+        inside = baseline_disagrees(env.get('profile'), env.get('readings'))
+        if inside is not None:                   # STEP-WORDS-1: the record disagrees about this release
+            return BASELINE_DISAGREE_WORDS % inside
         pins = ((envelope or {}).get('bounds') or {}).get('version_pins') or []
         major = next((p[len('major '):] for p in pins if isinstance(p, str) and p.startswith('major ')), 'unknown')
         return '%s %s' % (words, major)
@@ -1880,12 +2445,12 @@ def _empty_domain(entry, envelope):
 
 def obligation_name(env, entry):
     """'<id> <short name>' for a not-established entry (issue #7160): the short name from the profile's words
-    (`_pr_words` short_name), else the profile's catalogue phrase (`_pr_phrase`), else the id alone."""
+    (`_pr_words` short_name), else the profile's catalogue phrase (`_pr_phrase`), else the id alone (SCOPE-NOTE-ROOM-1: a short name that already ends with '(<id>)', a catalogue row's, is the name alone, the id once)."""
     e, env = (entry if isinstance(entry, dict) else {}), (env if isinstance(env, dict) else {})
     ob_id = e.get('id')
     name = _pr_words(env, ob_id, 'short_name') or _pr_phrase(env, ob_id) if isinstance(ob_id, str) else None
-    return ('%s %s' % (_clip(ob_id), _clip(name.strip().rstrip('.'))) if isinstance(name, str) and name.strip()
-            else _clip(ob_id))
+    n = name.strip().rstrip('.') if isinstance(name, str) and name.strip() else None
+    return (_clip(n) if n.endswith('(%s)' % ob_id) else '%s %s' % (_clip(ob_id), _clip(n))) if n is not None else _clip(ob_id)
 
 
 def summary_reason(env, entry):
@@ -1896,9 +2461,21 @@ def summary_reason(env, entry):
     pin>)' or '(<the major>)' (MEDIUM-1 on #7180)."""
     e, env = (entry if isinstance(entry, dict) else {}), (env if isinstance(env, dict) else {})
     cls = e.get('reason_class')
-    if cls == 'needs_intent' and env.get('profile') == HTTP_PROFILE:
-        return 'this depends on what the system is for'
-    words = _pr_unchecked_words(env, cls, paid=bool(_quote_words(e.get('quote'))))
+    if e.get('premise_work'):
+        return 'this reading requires additional evidence at the selected floor'
+    if cls == 'missing_method' and e.get('action') == DJANGO_NON_SESSION_ACTION:
+        return 'the token requirement has no modelled subject'
+    if cls == 'needs_intent' and (env.get('profile') == HTTP_PROFILE or _pg_core_step(env, e.get('id'))):
+        return 'this depends on what the system is for'     # OBSERVED-PG-ROAD-2: no requirements.md line decides it
+    if cls == PART_UNREAD and e.get('action'):        # STATUS-TRUTH-1: the claim names the place
+        return PART_UNREAD_NAMED_WORDS
+    if cls == NOT_FOOTED:                             # STATUS-TRUTH-2: its cause's own words
+        return reason_words(e, env)
+    row = next((r for r in _rows(env) if r.get('machine') == e.get('machine') and r.get('id') == e.get('id')), None)
+    words = _pr_unchecked_words(env, cls, paid=bool(_quote_words(e.get('quote'))), row=row)
+    inside = baseline_disagrees(env.get('profile'), env.get('readings')) if cls == 'missing_baseline' else None
+    if inside is not None:                       # STEP-WORDS-1: the major said once, in the row's own sentence
+        return words.replace(BASELINE_DISAGREE_BECAUSE, BASELINE_DISAGREE_WORDS % inside, 1)
     if cls in ('not_observable_at_pin', 'missing_baseline'):
         return '%s (%s)' % (words, reason_words(e, env))
     return words
@@ -1918,6 +2495,8 @@ def _row_action(entry, envelope):
     e, env = (entry if isinstance(entry, dict) else {}), (envelope if isinstance(envelope, dict) else {})
     cls, needs = e.get('reason_class'), str(e.get('needs') or '')
     own = _clip(e.get('action')) if e.get('action') else ''
+    if e.get('premise_work'):
+        return own
     profile = env.get('profile')
     if cls == 'needs_intent':
         if needs and needs != CLASS_NEEDS['needs_intent']:
@@ -1926,9 +2505,14 @@ def _row_action(entry, envelope):
     if cls == 'representation':
         if profile == 'python-auth-declared-model':
             return own or representation_action(profile)
+        kernel_step = kernel_representation_step(profile, env.get('readings'))     # NEXT-STEP-MENDS-1 (G2)
+        if kernel_step is not None:                 # FINAL-SERIES-1 row 233 (entry-2's ruling 136185): the row's
+            return own if own and own != representation_action(profile) else kernel_step   # own step first
         action, head = representation_action(profile), CLASS_NEEDS['representation'] % ''
         rest = needs[len(head):].strip() if needs.startswith(head) else ''
         return '%s: %s' % (action, _clip(rest)) if rest and rest not in action else action
+    if cls == 'missing_method' and own == DJANGO_NON_SESSION_ACTION:
+        return own
     if cls in CLASS_ACTIONS:
         return CLASS_ACTIONS[cls]
     return own
@@ -1962,6 +2546,9 @@ def not_established_annotation(entry, envelope=None):
     strict `::notice` annotation's words, which keep main's form (issue #7160); an entry without `owner` (an earlier
     serve-016 envelope) shows its action."""
     e = entry if isinstance(entry, dict) else {}
+    if e.get('reason_class') == NOT_DECIDED or (e.get('reason_class') in KERNEL_CLASSES
+                                                and not e.get('needs')):     # STATUS-TRUTH-1: no step to name
+        return '%s: %s' % (_clip(e.get('id')), _clip(reason_words(e, envelope)))
     tail = '%s: %s' % (_clip(e['owner']), _clip(e.get('needs'))) if e.get('owner') else _clip(e.get('action'))
     return '%s: %s — %s%s' % (_clip(e.get('id')), _clip(reason_words(e, envelope)), tail, _quote_words(e.get('quote')))
 
@@ -2016,8 +2603,9 @@ def not_established_lines(entries, envelope=None):
                                  else _esc_line(not_established_line(e, envelope))))
         elif words not in shown:
             shown.add(words)
-            out.append('- %s' % (_esc_line('These %d rules could not be checked: ' % len(group)) + md if md
-                                 else _esc_line('These %d rules could not be checked: %s' % (len(group), words))))
+            lead = (NOT_DECIDED_COLLAPSE if isinstance(e, dict) and e.get('reason_class') == NOT_DECIDED
+                    else 'These %d rules could not be checked: ') % len(group)
+            out.append('- %s' % (_esc_line(lead) + md if md else _esc_line(lead + words)))
             out.append('  - %s' % _esc_line(', '.join(obligation_name(envelope, x) if isinstance(x, dict) else _clip(x)
                                                       for x in group)))
     return out
@@ -2026,11 +2614,12 @@ def not_established_lines(entries, envelope=None):
 NOT_OBSERVED_GROUP_ACTION = 'collect the facts each row names'
 
 
-def undecided_by_cause(entries, profile_id=None):
+def undecided_by_cause(entries, profile_id=None, core=False):
     """Issue #1193: the not-established entries grouped by `reason_class`, one {class, rows, action, owner, ids} per
     class, ordered by row count (descending, ties by class name). `action` is the action all the group's entries share,
     for every class (the HTTP profile's needs_intent wording, a single locator, a row's own representation reason);
-    when they differ, the class's fixed action: HTTP_INTENT_GROUP_ACTION for the HTTP profile's needs_intent, for
+    when they differ, the class's fixed action: HTTP_INTENT_GROUP_ACTION for the HTTP profile's needs_intent,
+    pg_nextsteps.GROUP_STEP for observed PostgreSQL's on the new core's road (`core`; NEXT-STEP-MENDS-1), for
     representation `representation_action(profile_id)` without a row's
     reason, except on python-auth-declared-model, whose fallback is _PYTHON_INPUT_ACTION (its pointer is the
     dynamic-registration wording, which only a row naming that cause carries; REFUTATION-r4 HIGH-1); for every other
@@ -2046,9 +2635,13 @@ def undecided_by_cause(entries, profile_id=None):
             action = first
         elif cls == 'needs_intent' and profile_id == HTTP_PROFILE:       # issue #2381: each row names its own key
             action = HTTP_INTENT_GROUP_ACTION
+        elif cls == 'needs_intent' and profile_id == pg_nextsteps.PROFILE and core:
+            action = pg_nextsteps.GROUP_STEP
         elif cls == 'representation':
             action = (_PYTHON_INPUT_ACTION if profile_id == 'python-auth-declared-model'
                       else representation_action(profile_id))
+        elif cls in (NOT_DECIDED,) + KERNEL_CLASSES:          # no one next step to name (STATUS-TRUTH-1, -2 too)
+            action = None
         else:
             action = CLASS_ACTIONS.get(cls, NOT_OBSERVED_GROUP_ACTION)
         owners = {e.get('owner') for e in group}       # issue #3222: a bound of the profile is Symbolia's, not the class's
@@ -2089,11 +2682,13 @@ def undecided_lines(entries, envelope=None):
     a representation group's next step also names its rows' own reasons (`_group_step`, issue #5033)."""
     env = envelope if isinstance(envelope, dict) else {}
     decided = [e for e in decided_entries(entries, env) if isinstance(e, dict)]
+    inside = baseline_disagrees(env.get('profile'), env.get('readings'))       # STEP-WORDS-1: one major a check
     return ['- %s' % _esc_line('%d %s not established — next step: %s (%s: %s)' % (
         g['rows'], 'row' if g['rows'] == 1 else 'rows', _clip(_group_step(g, decided, env.get('profile'))),
         label(g['class']),
-        REASON_WORDS.get(g['class'], REASON_WORDS['representation'])))
-        for g in undecided_by_cause(decided, env.get('profile'))]
+        BASELINE_DISAGREE_WORDS % inside if g['class'] == 'missing_baseline' and inside is not None
+        else REASON_WORDS.get(g['class'], REASON_WORDS['representation'])))
+        for g in undecided_by_cause(decided, env.get('profile'), _kernel_road(env))]
 
 
 def _coverage_words(env):
@@ -2120,6 +2715,12 @@ def _bounds_words(env):
     n = n if type(n) is int else 0
     # 2073 N3: an observed profile that declares nothing says so in words, never "0"
     premises = 'none (observed profile)' if n == 0 and b.get('observed') is True else str(n)
+    readings = env.get('readings') if isinstance(env.get('readings'), dict) else {}
+    if not pins and b.get('observed') is True and isinstance(readings.get('kernel_run'), dict):
+        # SMALL-TRUTHS-1 item 7: the pins are read from `readings.inputs` (serve/envelope.py version_pins), which the
+        # new core's observed road never writes; it holds the server's major nowhere it serves, so the clause is left
+        # out there rather than printed as "none"
+        return 'declared premises: %s' % premises
     return 'declared premises: %s; version pins: %s' % (premises, ', '.join(pins) or 'none')
 
 
@@ -2191,10 +2792,37 @@ def objects_text(envelope, row):
                             ' and %d more' % more if more > 0 else '')
 
 
+def _kernel_road(env):
+    """True for an envelope the new core's road made: its readings carry `kernel_run`."""
+    readings = env.get('readings') if isinstance(env, dict) else None
+    return isinstance(readings, dict) and isinstance(readings.get('kernel_run'), dict)
+
+
+def reason_code(readings, row):
+    """STEP-WORDS-1: the kernel's reason code a row's `reason` holds on the new core's road (`readings` carry
+    `kernel_run`), else None. The row's reason is the code when it is the code the road wrote for the obligation: its
+    readings entry's `reason` ({id, status, reason, ...}, the claim's own reason as the road copied it); where the entry
+    is the row itself (Express and Next.js copy the whole row, `status_text` with it, and the row may carry a sentence
+    of its own) only the row's `reason_code` names the code. A code is a key into the tree's tables and stays in the
+    served JSON's data; no reader prints it where a reason, a need or a step is read."""
+    if not (isinstance(readings, dict) and isinstance(readings.get('kernel_run'), dict) and isinstance(row, dict)):
+        return None
+    reason = row.get('reason')
+    if not isinstance(reason, str) or not reason:
+        return None
+    entry = _pr_reading_ob({'readings': readings}, row) or {}
+    code = row.get('reason_code') if 'reason_code' in row or 'status_text' in entry else entry.get('reason')
+    return reason if reason == code else None
+
+
 def _witness_parts(env, row):
     """'<object>, <access path>, <locator>' from the row's first witness in `readings` (each part present only when the
-    witness names it), else the row's reason or status text. Plain text, bounded."""
+    witness names it), else the row's reason or status text. Plain text, bounded. WITNESSES-1: on the new core's road a
+    row whose own reason is a sentence of its own (not the witness words) keeps it."""
     words = witness_words(env, row)
+    own = row.get('reason')
+    if words is not None and own and own != words and _kernel_road(env):
+        return _clip(own)
     if words is not None:
         return words
     return _clip(row.get('reason') or row.get('status_text') or row.get('status'))
@@ -2258,7 +2886,8 @@ def _red_words(env, finding):
     if kind == 'disproven' and row is not None:
         k = len(disproven_rows(env))                 # issue #1038: the count, then the first in reading order
         clause = basis_clause(row)
-        return 'disproven: %s%s%s — %s' % ('%d, first ' % k if k > 1 else '',
+        grade = label(row['status']) if row.get('status') in ASSUMED_DISPROVEN else 'disproven'
+        return '%s: %s%s%s — %s' % (grade, '%d, first ' % k if k > 1 else '',
                                            _clip(ob_id if ob_id is not None else row.get('machine')),
                                            BASIS_JOIN + clause if clause else '', _witness_parts(env, row))
     if kind == 'chosen':                             # REFUTATION-028 F2: never "disproven"
@@ -2299,6 +2928,8 @@ def _could_not_look_words(env):
     """'<reason>; <action>' for a yellow line: the input gate is representation; no machine read is not_observed when
     every refusal says so (the locator from the first raw/ path it names), else representation."""
     sc = _scope(env)
+    if decided_no_rule(env):
+        return NO_RULE_DECIDED_WORDS
     if env.get('a0') is None and sc is not None and not sc['observed']:
         what = 'the selected %s' % _clip(sc.get('label') or 'units')
         return '%s: %s; collect %s' % (REASON_WORDS['not_observed'], what, what)
@@ -2320,7 +2951,10 @@ def _could_not_look_words(env):
                     {'reason': env.get('a0') or next(iter(reasons), '')})
         action = representation_action(env['profile'], refusal, (env.get('input') or {}).get('files', ()))
         return '%s; %s' % (REASON_WORDS['representation'], action)
-    reason = next((r.get('reason') for r in _rows(env) if r.get('status') == 'representation' and r.get('reason')), None)
+    # COLLECTED-REPRESENTATION-YELLOW-1 (RULINGS-17 item 8): a reason that is the kernel's code (`reason_code`, the new
+    # core's road) is no part of a sentence and is not appended; on the earlier road no reason is a code
+    reason = next((r.get('reason') for r in _rows(env) if r.get('status') == 'representation' and r.get('reason')
+                   and reason_code(env.get('readings'), r) is None), None)
     return '%s; %s' % (REASON_WORDS['representation'], representation_action(env.get('profile'), reason))
 
 
@@ -2490,16 +3124,17 @@ def confirm_leaves(envelope):
 
 
 def provisional_words(envelope):
-    """'provisional: N leaves await confirmation' while the declaration has confirm leaves, else None."""
+    """'provisional: N field(s) to confirm' while the declaration has confirm leaves, else None (PRE-PIN-WORDS-1: the
+    customer's word, fields, as FIRST-RUN-PREMISE-1's "N field(s) to confirm" says it on the other profiles)."""
     n = len(confirm_leaves(envelope))
-    return 'provisional: %d leaves await confirmation' % n if n else None     # one documented phrase, N = 1 too
+    return 'provisional: %d field(s) to confirm' % n if n else None     # one documented phrase, N = 1 too
 
 
 def verdict_line(envelope):
     """serve-016: the one first line (module docstring), plain text with every part bounded; None for an envelope
     without `colour` (an older server). One denominator per line (REFUTATION-028 F7): N counts every obligation reading;
     established counts the holds on machines that were read. issue #651: a declared-model verdict read on a declaration
-    with confirm leaves ends '; provisional: N leaves await confirmation'."""
+    with confirm leaves ends '; provisional: N field(s) to confirm'."""
     env = envelope if isinstance(envelope, dict) else {}
     c = env.get('colour')
     if c not in COLOURS:
@@ -2508,7 +3143,9 @@ def verdict_line(envelope):
     unread = {'holds': 0}
     for q in requirement_rows(env) or ():
         state = q.get('state')
-        if not (isinstance(state, str) and state in bases):
+        # rule 1 (SERIES 2 mend 2): the basis said after "N hold" is a plain holds's; a row that holds on an assumed
+        # grade (`assumed_grades`) adds none, not even "with rows not read"
+        if not (isinstance(state, str) and state in bases) or assumed_grades(q):
             continue
         if _basis_unread(q):
             unread[state] += 1
@@ -2523,7 +3160,8 @@ def verdict_line(envelope):
         basis_counts[state] = ' (%s)' % BASIS_JOIN.join(said) if said else ''
     req = requirements_words(env, basis_counts['holds'])       # serve-019: after the not-established count
     if c == 'yellow':
-        line = 'yellow: could not look: %s%s' % (_could_not_look_words(env), '; %s' % req if req else '')
+        line = 'yellow: %s%s' % (('' if decided_no_rule(env) else 'could not look: ') + _could_not_look_words(env),
+                                 '; %s' % req if req else '')
         return _provisional_line(line, env)
     parts = [p for p in (_coverage_words(env), _bounds_words(env), _prove_words(env), _strict_words(env)) if p]
     read = _read_set(env)
@@ -2574,6 +3212,9 @@ def verdict_line(envelope):
     obligations = obligations + [{'id': e.get('id')} for e in entries if e.get('id') not in with_rows]
     if held:                      # coordination 2098 A21: no holds reads in words, never as a count of success
         parts += ['nothing disproven', 'established: %d of %d' % (held, len(obligations))]
+    elif any(r.get('status') in ASSUMED_HOLDS and r.get('machine') in read and not turned(r)
+             for r in obligations):
+        parts.append('nothing disproven')
     else:
         parts.append('nothing could be established (0 of %d obligations hold)' % len(obligations))
     if deviations:
@@ -2581,7 +3222,7 @@ def verdict_line(envelope):
     parts += ['%s: %d' % (word, n) for word, n in sorted(others.items())]
     if managed:
         parts.append('%s: %d' % (PROVIDER_MANAGED_WORDS, len(managed)))
-    top = top_entry(entries, env)
+    top = top_entry([e for e in entries if e.get('reason_class') != NOT_DECIDED], env)
     if top is not None and collection_unread(env):   # issue #1208: the gaps below come from the absent collection
         parts.append(NO_COLLECTION_WORDS)
     tail = 'not established: %d' % len(entries)
@@ -2701,21 +3342,33 @@ def requirement_rows(envelope):
 
 def requirement_counts(envelope):
     """{holds, not_established, disproven, not_proven} of the rows, or None (`requirement_rows`). not_proven is the
-    overlapping subset of not_established whose display state reads not proven."""
+    overlapping subset of not_established whose display state reads not proven. S2-1: each grade of ASSUMED_HOLDS a
+    holding row carries (`assumed_grades`) is the overlapping subset of holds whose rows carry it, present only when
+    one does."""
     rows = requirement_rows(envelope)
     if rows is None:
         return None
     out = {s: len([r for r in rows if r.get('state') == s]) for s in REQUIREMENT_STATES}
     out['not_proven'] = len([r for r in rows if r.get('display_state') == 'not_proven'])
+    for grade in ASSUMED_HOLDS:
+        n = len([r for r in rows if r.get('state') == 'holds' and grade in assumed_grades(r)])
+        if n:
+            out[grade] = n
     return out
 
 
 def requirements_words(envelope, held=''):
-    """'requirements: h hold, n not established[, d disproven]' for the first line, or None (`requirement_rows`)."""
+    """'requirements: h hold[, k <grades>], n not established[, d disproven]' for the first line, or None
+    (`requirement_rows`). S2-1: h counts the rows that plainly hold; a row that holds on an assumed grade is counted
+    once under its grades in the tree's words (`_held_on_assumed`, `grades_words`), never as a hold."""
     c = requirement_counts(envelope)
     if c is None:
         return None
-    words = 'requirements: %d hold%s, %d not established' % (c['holds'], held, c['not_established'])
+    rows = requirement_rows(envelope)
+    plain = len([r for r in rows if r.get('state') == 'holds' and not assumed_grades(r)])
+    words = 'requirements: %d hold%s' % (plain, held) + ''.join(
+        ', %d %s' % (len(held), grades_words(grades)) for grades, held in _held_on_assumed(rows))
+    words += ', %d not established' % c['not_established']
     return words + (', %d disproven' % c['disproven'] if c['disproven'] else '')
 
 
@@ -2771,7 +3424,9 @@ def empty_domain_requirement(row, envelope):
     return found[0] if all(found) else None
 
 
-# issue #1292: the profile whose requirement line says a state once when its reason class only repeats it
+# issue #1292: a requirement line says its state once where its reason class only repeats it (requirement_line) on
+# every answer the new core gave (_kernel_road; SENTENCE-TABLES-1 ruling B4, SAY-ONCE-ROAD), and on an earlier
+# engine's answer only of this profile, as the line read before the new core
 SAID_ONCE_PROFILE = 'python-auth-declared-model'
 
 
@@ -2808,15 +3463,20 @@ def _checked_as(row, env=None):
     statements, more, why = _checked_as_parts(row, env)
     if statements:
         named = '; '.join('"%s"' % _clip(s) for s in statements)
-        return ' — checked as: %s%s' % (named, '; %d more' % more if more else '')
+        said = NOT_DECIDED_MAPPED if row.get('reason_class') == NOT_DECIDED else ' — checked as: '
+        return '%s%s%s' % (said, named, '; %d more' % more if more else '')
     return ' — checked as: no rule; %s' % _clip(why) if why is not None else ''
 
 
 def requirement_line(row, envelope=None):
     """'<id> — "<sentence>" — <state> — <reason class>[ — <locator>] — <action>[ — quote USD a–b]' for one requirement
     row (DD-070 item 1): the sentence as written, bounded to SENTENCE_CAP characters with …, the locator when the row's
-    evidence carries one. With an envelope of SAID_ONCE_PROFILE, a holds or disproven line whose reason class reads the
-    same as its state says it once, and an empty-domain requirement (`empty_domain_requirement`) reads
+    evidence carries one. A holds or disproven line whose reason class reads the same as its state says it once on an
+    answer the new core gave, of every profile (#1292; SENTENCE-TABLES-1 ruling B4 keyed on `_kernel_road`,
+    SAY-ONCE-ROAD), and on an earlier engine's answer of SAID_ONCE_PROFILE alone; a line whose row carries the
+    core's assumed grade (`assumed_grades`) names it ("holds on assumed code"; both, joined by GRADE_JOIN, on a row
+    that carries two), with or without `envelope`, never a plain holds; an empty-domain requirement
+    (`empty_domain_requirement`) reads
     '<state> — empty domain, nothing to check — <the row's reason>', with no action. Plain text, every part bounded;
     the summary, the annotations and the Action's log read the same words. A row read in the customer's own words says
     what it was checked as after the sentence (`_checked_as`). The JSON row is never changed."""
@@ -2835,18 +3495,28 @@ def requirement_line(row, envelope=None):
     action = CONTRACT_WORDS if r.get('reason_class') == 'checker_contract' else _clip(r.get('establishing_action'))
     state, reason = _requirement_label(r), _clip(label(r.get('reason_class')))
     loc, quote = ' — %s' % locator if locator else '', _quote_words(r.get('formalisation_quote'))
-    said_once = (isinstance(envelope, dict) and envelope.get('profile') == SAID_ONCE_PROFILE and reason == state)
+    said_once = reason == state and (_kernel_road(envelope) or (
+        isinstance(envelope, dict) and envelope.get('profile') == SAID_ONCE_PROFILE))
+    # SAY-ONCE-ROAD, S2-1 (KEY-RAILS node 3: the assumed grade is never shown as a plain holds): a line whose row
+    # carries the core's assumed grade of its state (`assumed_grades`) names every one in the tree's own words
+    # (`label`, as the row lists and the summary's "Named assumptions" lines print it), and trails no plain state
+    graded = [g for g in assumed_grades(r) if g.startswith(str(r.get('state')))]
+    shown = grades_words(graded) if graded else state
     unread = _refused_offer_unread(r, envelope)
     if unread:      # #6238: a formalisation cannot establish a line on a machine the reader refused
         action, quote = 'Assure could not read %s; request coverage at %s' % (
             _pr_unread_parts(unread), COVERAGE_ROUTE), ''
     # each said-once template names its state, so tools/ci/phrase_pins.py --explain-line resolves it here (#1397)
+    if graded and reason == state:
+        return format_space('%s — "%s"%s — %s%s — %s%s' % (_clip(r.get('id')), sentence, checked, shown, loc, action, quote))
     if said_once and state == 'holds':
         return format_space('%s — "%s"%s — holds%s — %s%s' % (_clip(r.get('id')), sentence, checked, loc, action, quote))
     if said_once and state == 'disproven':
         return format_space('%s — "%s"%s — disproven%s — %s%s' % (_clip(r.get('id')), sentence, checked, loc, action, quote))
+    if r.get('reason_class') == NOT_DECIDED:     # UNREAD-SENTENCE-1: no cause, no action
+        return format_space('%s — "%s"%s — %s — not decided%s' % (_clip(r.get('id')), sentence, checked, state, loc))
     line = '%s — "%s"%s — %s — %s%s — %s%s' % (
-        _clip(r.get('id')), sentence, checked, state, reason, loc, action, quote)
+        _clip(r.get('id')), sentence, checked, shown, reason, loc, action, quote)
     return format_space(line)
 
 
@@ -2917,12 +3587,39 @@ def verdict_stack(env):
 def auth_subject(stack):
     """Issue #5280: "Flask app", "FastAPI app", "Django app" or "HTTP service" for a served stack, else "app"."""
     return AUTH_SUBJECTS.get(stack, AUTH_SUBJECT_DEFAULT) if isinstance(stack, str) else AUTH_SUBJECT_DEFAULT
+# STEP-WORDS-1 (the lead's ruling): on the new core's road observed PostgreSQL answers missing_baseline for a release
+# outside the pinned record's majors, or for a release INSIDE one where the record's letters disagree (OpenPremise
+# kernel/profiles/pg-observed/baseline/RULES.json at c9dabdae and 74dcaf17: every rule reads releases 140000 to below
+# 190000; kernel/cases/CHECK-CASES.md, cve-letters-140008, -150003, -140001). The observed major
+# (`readings.inputs.major`) tells them apart; with none the words are as before. Listed in the unit's DESIGN.md with
+# their neighbours: "no pinned baseline for major %s", "a pinned baseline for major %s", and the because below.
+OBSERVED_PINNED_MAJORS = (14, 15, 16, 17, 18)
+BASELINE_DISAGREE_WORDS = 'the pinned baselines do not agree about this release of major %s'
+BASELINE_DISAGREE_NEEDS = 'pinned baselines that agree about this release of major %s'
+BASELINE_DISAGREE_BECAUSE = 'the pinned baselines do not agree about this release'
+BASELINE_DISAGREE_UNCHECKED = BASELINE_DISAGREE_BECAUSE + '; nothing for you to do'
+
+
+def baseline_disagrees(profile_id, readings):
+    """STEP-WORDS-1: the observed major, where a missing_baseline row of the new core's road on observed PostgreSQL is
+    the pinned record disagreeing about the release (the major is inside OBSERVED_PINNED_MAJORS), else None."""
+    if profile_id != 'postgresql-observed-baseline' or not (
+            isinstance(readings, dict) and isinstance(readings.get('kernel_run'), dict)):
+        return None
+    inputs = readings.get('inputs') if isinstance(readings.get('inputs'), dict) else {}
+    major = inputs.get('major')
+    return major if type(major) is int and major in OBSERVED_PINNED_MAJORS else None
+
+
 # Why a check could not be completed, for "mostly because ...", one per closed reason class.
 CLASS_BECAUSE = {'needs_intent': 'they depend on what the system is for, which has not been stated',
                  'not_observed': 'some facts were not collected',
                  'missing_baseline': 'the baselines for this major version are not pinned yet',
                  'missing_method': 'Assure has no method yet for some of these shapes',
-                 'representation': 'some input could not be represented'}
+                 'representation': 'some input could not be represented',
+                 NOT_BUILT: 'Assure does not decide some of these rules yet',                    # STATUS-TRUTH-1
+                 PART_UNREAD: 'part of the input they read was not read'}                        # STATUS-TRUTH-1
+CLASS_BECAUSE[NOT_FOOTED] = CLASS_BECAUSE[NOT_BUILT]       # STATUS-TRUTH-2: true of a turned rule too, and no new words
 
 
 def _profile_words(env):
@@ -2937,10 +3634,18 @@ def _sentence(text):
 
 def consequence(env, ob_id):
     """The obligation's consequence sentence from the profile (`consequences`, carried from the checker's PROFILE.json),
-    or "Consequence not yet stated for <id>." — never invented."""
+    or "Consequence not yet stated for <id>." — never invented. STEP-WORDS-1 (the lead's ruling): on the new core's
+    road (`_kernel_road`) a rule whose row states none gives '' and its callers print nothing there."""
     c = env.get('consequences') if isinstance(env.get('consequences'), dict) else {}
     text = c.get(ob_id) if isinstance(c.get(ob_id), str) and c.get(ob_id).strip() else None
-    return _sentence(text) if text else 'Consequence not yet stated for %s.' % _clip(ob_id)
+    if text:
+        return _sentence(text)
+    return '' if _kernel_road(env) else 'Consequence not yet stated for %s.' % _clip(ob_id)
+
+
+def _led(first, rest):
+    """'<first> <rest>', or `rest` alone where `first` (a consequence) is '' (STEP-WORDS-1)."""
+    return '%s %s' % (first, rest) if first else rest
 
 
 def meaning_line(envelope):
@@ -2963,7 +3668,9 @@ def _meaning_line(envelope):
       <subject> is unchanged by it." ("All <N> checks could be completed." when n is 0);
     - red: the first finding's consequence, then for a disproof "The finding is at <locator> (<object>, <access
       path>)." when its witness names a locator, else "The reading <id> fails; the record carries no witness to point
-      at.", and for the other kinds what was chosen or not proven;
+      at."; on the new core's road a witness with names and no place reads "The finding is about <object>, <access
+      path>." and one that holds only the kernel's fact "The reading <id> fails; the evidence is in the record."
+      (WITNESSES-1); for the other kinds what was chosen or not proven;
     - yellow: "We could not read the collected files (the submitted input for Python), so nothing below is a finding
       about your <subject>. <Action>."."""
     env = envelope if isinstance(envelope, dict) else {}
@@ -2973,8 +3680,12 @@ def _meaning_line(envelope):
     subject, family = _profile_words(env)
     if c == 'yellow':
         what = 'submitted input' if env.get('profile') == 'python-auth-declared-model' else 'collected files'
+        if decided_no_rule(env):
+            return NO_RULE_DECIDED_MEANING % (what, subject, _sentence(_yellow_action(env)))
         return ('We could not read the %s, so nothing below is a finding about your %s. %s'
                 % (what, subject, _sentence(_yellow_action(env))))
+    if c == 'green' and all_vacuous(env):               # reading B: nothing fell in the scope of a rule
+        return ALL_VACUOUS_MEANING % subject
     if c == 'green':
         entries = [e for e in env.get('not_established') or () if isinstance(e, dict)]
         obligations = _obligation_rows(env)
@@ -2987,13 +3698,33 @@ def _meaning_line(envelope):
             subject = auth_subject(verdict_stack(env))                       # issue #5280: the stack read
             held = {r.get('id') for r in _rows(env) if r.get('status') == 'holds'}
             head = (guarded if {'AUTH-1', 'AUTH-2'} <= held else other) % subject
-        top = top_entry(entries, env)
-        if not entries or top is None:
+        undecided = [e for e in entries if e.get('reason_class') == NOT_DECIDED]
+        others = [e for e in entries if e.get('reason_class') != NOT_DECIDED]
+        top = top_entry(others, env)
+        verb = 'are' if subject.endswith('s') else 'is'          # "your HTTP responses are unchanged by it"
+        if undecided:
+            # The rules the check did not decide name no cause and nothing about the configuration; the other rows are
+            # counted and left to their own lines below.
+            head = NOT_DECIDED_OPENING % subject
+            if not others:
+                return '%s %d of %d checks could not be completed. Assure did not reach a decision on them.' % (
+                    head, len(entries), n_all)
+            return ('%s %d of %d checks could not be completed. Assure did not reach a decision on %d of them. '
+                    % (head, len(entries), n_all, len(undecided)) + NOT_DECIDED_OTHERS % len(others))
+        # STATUS-TRUTH-1: the two classes name no step, so top_entry passes them over; where one of them is the most
+        # frequent class of the rows not completed, it is the because, and the rows are never counted as completed
+        counted = {}
+        for e in others:
+            counted[e.get('reason_class')] = counted.get(e.get('reason_class'), 0) + 1
+        most = max(counted, key=lambda k: (counted[k], -list(counted).index(k))) if counted else None
+        if not entries or (top is None and most not in KERNEL_CLASSES):
             return '%s All %d checks could be completed.' % (head, n_all)
-        because = (HTTP_TLS_BOUND_BECAUSE if profile_bound(top)          # issue #4329: a bound, not a fact to collect
+        because = (CLASS_BECAUSE[most] if most in KERNEL_CLASSES
+                   else HTTP_TLS_BOUND_BECAUSE if profile_bound(top)    # issue #4329: a bound, not a fact to collect
+                   else BASELINE_DISAGREE_BECAUSE if top.get('reason_class') == 'missing_baseline'
+                   and baseline_disagrees(env.get('profile'), env.get('readings')) is not None      # STEP-WORDS-1
                    else CLASS_BECAUSE.get(top.get('reason_class'), CLASS_BECAUSE['representation']))
         # heading 2203 (the Director's "state the positive" rule): no "x, not y" tail
-        verb = 'are' if subject.endswith('s') else 'is'          # "your HTTP responses are unchanged by it"
         return ('%s %d of %d checks could not be completed, mostly because %s. That is a gap in what we could see; your '
                 '%s %s unchanged by it.' % (head, len(entries), n_all, because, subject, verb))
     lead = lead_finding(env)
@@ -3004,17 +3735,28 @@ def _meaning_line(envelope):
     first = consequence(env, ob_id)
     if kind == 'disproven' and row is not None:
         obj, path, locator = _witness_fields(env, row)
+        where = ', '.join(x for x in (obj, path) if x is not None)
         if locator is not None:                       # the coordinator's closed words, before the freeze
-            where = ', '.join(x for x in (obj, path) if x is not None)
-            return '%s The finding is at %s%s.' % (first, locator.rstrip('.'), ' (%s)' % where if where else '')
-        return '%s The reading %s %s; the record carries no witness to point at.' % (
-            first, _clip(ob_id), _clip(label(row.get('status'))))
+            return _led(first, 'The finding is at %s%s.' % (locator.rstrip('.'), ' (%s)' % where if where else ''))
+        if where and _kernel_road(env):               # WITNESSES-1: names, no place
+            return _led(first, 'The finding is about %s.' % where)
+        if _kernel_road(env) and _holds_fact(env, row):   # WITNESSES-1: the kernel's fact alone
+            return _led(first, 'The reading %s %s; the evidence is in the record.' % (
+                _clip(ob_id), _clip(label(row.get('status')))))
+        return _led(first, 'The reading %s %s; the record carries no witness to point at.' % (
+            _clip(ob_id), _clip(label(row.get('status')))))
     if kind == 'not_proven':
-        return '%s %s is a prove-class obligation, and it was not proven.' % (first, _clip(ob_id))
+        return _led(first, '%s is a prove-class obligation, and it was not proven.' % _clip(ob_id))
     if kind == 'strict':
-        return '%s %s is marked security, it is not resolved, and you chose strict.' % (first, _clip(ob_id))
-    return ('%s %s reads %s, a status you chose to stop on.'          # R2-2: never asserts nothing is disproven
-            % (first, _clip(ob_id), _clip(shown_status(row))))
+        return _led(first, '%s is marked security, it is not resolved, and you chose strict.' % _clip(ob_id))
+    return _led(first, '%s reads %s, a status you chose to stop on.'          # R2-2: never asserts nothing is disproven
+                % (_clip(ob_id), _clip(shown_status(row))))
+
+
+def _holds_fact(env, row):
+    """True where the row's first witness in `readings` carries the kernel's deciding fact (`fact`, WITNESSES-1)."""
+    w, _ = _first_witness(env, row)
+    return isinstance(w, dict) and isinstance(w.get('fact'), dict)
 
 
 def _witness_fields(env, row):
@@ -3071,7 +3813,12 @@ def why_lines(envelope):
         if not isinstance(w, dict):
             continue
         statement = _sentence(w.get('statement')) if isinstance(w.get('statement'), str) else ''
-        out.append(('%s: %s %s' % (_clip(w.get('id')), statement, consequence(env, w.get('id')))).replace('  ', ' '))
+        said = consequence(env, w.get('id'))
+        if not said:                              # STEP-WORDS-1: on the road, no consequence: the statement alone
+            if statement:
+                out.append('%s: %s' % (_clip(w.get('id')), statement))
+            continue
+        out.append(('%s: %s %s' % (_clip(w.get('id')), statement, said)).replace('  ', ' '))
     return out
 
 
@@ -3264,7 +4011,13 @@ SUMMARY_STEP_NOT_DECIDED = ('Read the details below for what stopped the check. 
 SUMMARY_STEP_BROKEN = 'Fix each broken rule below: each one names the line and the fix, then run Assure again.'
 SUMMARY_STEP_FINDINGS = 'Look at each finding below and decide whether this change meant it.'
 SUMMARY_STEP_UNCHECKED = 'Read "Not checked yet" below: each rule there says why Assure could not decide it yet.'
-SUMMARY_STEP_NONE = 'Nothing to do: every rule Assure checked holds.'
+# UNREAD-SENTENCE-1: the rules of the NOT_DECIDED class stand under their own heading, with their own step
+NOT_DECIDED_HEADING = 'Not decided'
+SUMMARY_STEP_UNDECIDED = ('Read "Not decided" below: each rule there was not decided; nothing there says it is kept or '
+                          'broken.')
+# PRE-PIN-WORDS-1: an answer holds and Assure decides; printed only when no broken rule, finding or listed undecided rule
+# stands (a quiet undecided rule may), so it names the rules Assure decided
+SUMMARY_STEP_NONE = 'Nothing to do: every rule Assure decided holds.'
 # Where the policy stops the job on a finding that is not a broken rule (`pr_reading`'s `stops`: the findings that bind
 # the exit, `binding_reason`), the summary says so first and names each kind, in this order, for a count of one and of
 # more; findings that do not bind (`loose`) are counted apart. Nothing else moves: where nothing but broken rules binds
@@ -3275,7 +4028,7 @@ SUMMARY_STOP_KINDS = (('deviates', '1 recommendation not followed', '%d recommen
                       ('strict', '1 security rule left unresolved under the strict preset',
                        '%d security rules left unresolved under the strict preset'),
                       ('chosen', '1 finding of a status it names', '%d findings of a status it names'))
-SUMMARY_STOPS = 'Your policy stops this change for: %s. It breaks no rule Assure checked.'
+SUMMARY_STOPS = 'Your policy stops this change for: %s. No rule Assure decided is broken by it.'
 SUMMARY_STOPS_BROKEN = 'This change breaks %s. Your policy also stops it for: %s.'
 SUMMARY_LOOSE = ('1 other finding below needs a look.', '%d other findings below need a look.')
 SUMMARY_STEP_STOPS = ('Each thing that stops the job is listed below with its reason. Mend it, or take it to whoever '
@@ -3290,9 +4043,21 @@ def summary_headline(envelope, reading=None):
     rd = reading if reading is not None else pr_reading(envelope)
     if rd['unread']:
         return _pr_unread_words(rd['unread'])
+    if all_vacuous(envelope):                     # reading B: nothing fell in the scope of a rule, said plainly
+        return ALL_VACUOUS_HEADLINE
     if rd['no_reading'] is not None:
-        return 'Assure reached no reading of this change, so it checked nothing.'
-    n = len(rd['broken'])
+        return 'Assure reached no reading of this change.'
+    n = sum('conditional_grade' not in item for item in rd['broken'])
+    conditional = rd.get('assumed', ())
+    if conditional:
+        parts = (['This change breaks %s.' % _plural(n, 'rule', 'rules')] if n else [])
+        parts.append(_conditional_counts(conditional) + '.')
+        stops = rd.get('stops') or {}
+        if stops:
+            listed = ', '.join(one if stops[kind] == 1 else many % stops[kind]
+                               for kind, one, many in SUMMARY_STOP_KINDS if stops.get(kind))
+            parts.append('Your policy also stops this change for %s.' % listed)
+        return ' '.join(parts)
     stops = rd.get('stops') or {}
     if stops:
         items = '; '.join(one if stops[kind] == 1 else many % stops[kind]
@@ -3306,9 +4071,9 @@ def summary_headline(envelope, reading=None):
         return 'This change breaks %s.' % _plural(n, 'rule', 'rules')
     k = len(rd['deviations']) + len(rd['others'])
     if k:
-        return 'This change breaks no rule Assure checked; %s below %s a look.' % (
+        return 'No rule Assure decided is broken by this change; %s below %s a look.' % (
             _plural(k, 'finding', 'findings'), 'needs' if k == 1 else 'need')
-    return 'This change breaks no rule Assure checked.'
+    return 'No rule Assure decided is broken by this change.'
 
 
 def _summary_job_words(env):
@@ -3319,17 +4084,34 @@ def _summary_job_words(env):
     return 'The job does not stop (exit 0).' if code == 0 else 'The job stops (exit %d).' % code
 
 
+def _express_review(env):
+    if env.get('profile') in ('typescript-express-declared-model', 'typescript-nextjs-declared-model'):
+        obligation = 'NEXTJS-AUTH-1' if env['profile'] == 'typescript-nextjs-declared-model' else 'EXPRESS-AUTH-1'
+        return next((r for r in _rows(env) if r.get('id') == obligation
+                     and r.get('word') == 'not_established' and r.get('act')), None)
+    return None
+
+
 def summary_steps(envelope, reading=None):
     """The steps in customer words, one action each, in order (issue #4580)."""
     rd = reading if reading is not None else pr_reading(envelope)
     env = envelope if isinstance(envelope, dict) else {}
     if rd['unread']:
         return [SUMMARY_STEP_READER_GAP]
+    if all_vacuous(env):
+        return [ALL_VACUOUS_STEP]
     if rd['no_reading'] is not None:
+        review = _express_review(env)
+        if review is not None:
+            return [_esc_line(review['act'])]
         return [SUMMARY_STEP_NO_READING if env.get('a0') is not None else SUMMARY_STEP_NOT_DECIDED]
     steps = []
-    if rd['broken']:
+    if rd.get('assumed'):
+        steps.append('Check the named assumptions for each conditional result below.')
+    if any('conditional_grade' not in item for item in rd['broken']):
         steps.append(SUMMARY_STEP_BROKEN)
+    if any('conditional_grade' in item for item in rd['broken']):
+        steps.append('Review the disproof evidence below and confirm its assumptions before applying a fix.')
     if rd.get('stops'):
         steps.append(SUMMARY_STEP_STOPS)
         if rd.get('loose'):
@@ -3337,8 +4119,11 @@ def summary_steps(envelope, reading=None):
     elif rd['deviations'] or rd['others']:
         steps.append(SUMMARY_STEP_FINDINGS)
     written = bool(requirement_rows(envelope))
-    if any(u['requirement'] is not None or u.get('coverage') or not (written or u.get('quiet'))
-           for u in rd['unchecked']):
+    listed = [u for u in rd['unchecked']
+              if u['requirement'] is not None or u.get('coverage') or not (written or u.get('quiet'))]
+    if any(u.get('cls') == NOT_DECIDED for u in listed):
+        steps.append(SUMMARY_STEP_UNDECIDED)
+    if any(u.get('cls') != NOT_DECIDED for u in listed):
         steps.append(SUMMARY_STEP_UNCHECKED)
     return steps or [SUMMARY_STEP_NONE]
 
@@ -3370,7 +4155,9 @@ def _readable_summary_markdown_body(envelope):
     adapter = adapter_step(env)                   # #5269: the coverage request stays visible before the agents' fold
     if adapter is not None:
         out += [_esc_line(adapter_line(adapter)), '']
+    out += kernel_premise_lines(env)
     out += config_default_premise_lines(env)
+    out += django_token_action_lines(env)
     out += _pr_sections(env, rd)
     return '\n'.join(out) + '\n'
 
@@ -3393,6 +4180,77 @@ def bridge_premise_lines(envelope):
             'This reading maps your app onto a served adapter through the bridge in `.assure/declaration.json`. '
             'Assure re-read that map against your code on this run; what it cannot read from the code is assumed:', ''] + \
         ['- %s' % _esc_line(_clip(t)) for t in texts[:MAX_ANNOTATIONS]] + ['']
+
+
+def kernel_premise_lines(env):
+    """Keep the grade, its evidence and the work to close it on the same obligation."""
+    out = []
+    read = _read_set(env)
+    run = (env.get('readings') or {}).get('kernel_run') if isinstance(env.get('readings'), dict) else None
+    if not isinstance(run, dict) or run.get('premise_floor') not in ('general', 'strict'):
+        return []
+    for row in _obligation_rows(env):
+        grade = row.get('status')
+        code = row.get('assumed_code') or []
+        interpreter = row.get('assumed')
+        if row.get('machine') not in read:
+            continue
+        if not (grade in ASSUMED_GRADES or (row.get(KERNEL_WORD) == TURNED_WORD and (code or interpreter))
+                or (row.get(KERNEL_WORD) in ('holds', 'disproven') and row.get('premises'))):
+            continue
+        out.append('- **%s** — %s' % (esc(row.get('id')), _esc_line(label(row[KERNEL_WORD]))))
+        if grade in ASSUMED_DISPROVEN:
+            words = witness_words(env, row) or row.get('reason')
+            out.append('  - ' + (_esc_line(words) if words else 'The check supplied no counterexample details.'))
+        if (env.get('profile') in ('typescript-express-declared-model', 'typescript-nextjs-declared-model') and
+                grade in ('holds_on_assumed_code', 'disproven_on_assumed_code') and row.get('premise') and row.get('act')):
+            out.append('  - ' + _esc_line(row['premise']))
+            out.append('    - ' + _esc_line(row['act']))
+        for premise in row.get('premises') or ():
+            name = premise.get('premise_id') or premise.get('id')
+            statement = premise.get('statement')
+            if not (isinstance(statement, str) and statement.strip()):
+                # STEP-WORDS-1: an entry with no statement (the pinned kernel writes none) shows its `label` where it
+                # carries one: the kernel's own words on the premise's footing (claims.rs GENESIS_LABEL); S2-M2: an
+                # empty or blank statement is none
+                label_text = premise.get('label')
+                statement = label_text if isinstance(label_text, str) and label_text.strip() else None
+            if name:
+                out.append('  - ' + _esc_line('%s — %s' % (name, statement) if statement else name))
+        if isinstance(interpreter, dict):
+            release = interpreter.get('text')
+            out.append('  - ' + (_esc_line('Assumes Python %s.' % release) if release
+                                  else 'The Python interpreter release could not be established.'))
+            for source in interpreter.get('files') or ():
+                constraint = source['set']
+                if constraint is None:
+                    constraint = 'unread'
+                elif constraint == '':
+                    constraint = 'allows every release'
+                out.append('    - ' + _esc_line('%s — %s' % (source['path'], constraint)))
+            for source in interpreter.get('not_looked_at') or ():
+                out.append('    - ' + _esc_line('%s — %s' % (source['kind'], source['place'])))
+            out.append('    - ' + INTERPRETER_CLOSER)
+        for premise in code:
+            places = ', '.join('%s:%s' % (place['path'], place['line']) for place in premise['places'])
+            out.append('  - ' + _esc_line('%s — %s (%s)' % (premise['class'], premise['sentence'], places)))
+            out.append('    - ' + _esc_line(premise['closer']))
+    return ['### Named assumptions', '', *out, ''] if out else []
+
+
+def _conditional_counts(rows):
+    counts = [(sum(r.get('status') == grade for r in rows), grade) for grade in ASSUMED_GRADES]
+    return ', '.join('%s (%s)' % (_plural(count, 'rule', 'rules'), label(grade))
+                     for count, grade in counts if count)
+
+
+def django_token_action_lines(env):
+    rules = [e.get('id') for e in env.get('not_established') or () if isinstance(e, dict)
+             and e.get('reason_class') == 'missing_method' and e.get('action') == DJANGO_NON_SESSION_ACTION]
+    if not rules:
+        return []
+    return ['### Django token coverage', '', '%s — %s' % (', '.join(esc(i) for i in rules),
+                                                          DJANGO_NON_SESSION_ACTION), '']
 
 
 def config_default_premise_lines(envelope):
@@ -3427,8 +4285,9 @@ def summary_markdown(envelope, now=None):
     agent = agent_summary_markdown(envelope, now, include_adapter=False, footer=False)
     head, _, rest = agent.partition('\n')
     head = head[len('## '):] if head.startswith('## ') else head
-    return (readable_summary_markdown(envelope) + '\n' + SUMMARY_FOLD + '\n\n**%s**\n' % head + rest.rstrip('\n')
-            + '\n\n</details>\n')
+    nd = '\n'.join(rules_not_decided_lines(envelope))         # each rule not decided, above the fold
+    return (readable_summary_markdown(envelope) + ('\n' + nd if nd else '') + '\n' + SUMMARY_FOLD
+            + '\n\n**%s**\n' % head + rest.rstrip('\n') + '\n\n</details>\n')
 
 
 def agent_summary_markdown(envelope, now=None, *, include_adapter=True, footer=True):
@@ -3451,15 +4310,14 @@ def agent_summary_markdown(envelope, now=None, *, include_adapter=True, footer=T
     if adapter is not None:
         out += [_esc_line(adapter_line(adapter)), '']
     # Source env assumptions have their own complete section, outside the generic five-warning cap.
-    entries = env.get('warnings')
-    shown = [warning_text(entry) for entry in entries if _shown_warning(entry)
-             and entry.get('kind') != 'config_default_premise'] if isinstance(entries, list) else []
+    shown = [text for kind, text in warning_items(env) if kind != 'config_default_premise']
     if shown:
-        out += ['- Warning: %s' % _esc_line(t) for t in shown[:5]]
+        out += [WARNING_LINE % _esc_line(t) for t in shown[:5]]
         if len(shown) > 5:
             out.append('- and %d more warnings' % (len(shown) - 5))
         out.append('')
     out += bridge_premise_lines(env)              # assure.adapter-bridge/v1: what a bridged reading assumes
+    out += kernel_premise_lines(env)
     out += config_default_premise_lines(env)
     up_front = scope_notes_line(env)              # serve-012: a selected scope's bound sits under the headline
     if up_front is not None:
@@ -3471,12 +4329,29 @@ def agent_summary_markdown(envelope, now=None, *, include_adapter=True, footer=T
         out += [_esc_line(notice), '']
     unsupported = set(((env.get('completion') or {}).get('unsupported') or {}).get('ids') or ())
     entries = [e for e in env.get('not_established') or () if isinstance(e, dict)] if line is not None else []
-    gaps = [e for e in entries if e.get('id') not in unsupported]
+    undecided = [e for e in entries if e.get('reason_class') == NOT_DECIDED]     # UNREAD-SENTENCE-1: apart
+    apart = (NOT_DECIDED,) + KERNEL_CLASSES                                       # STATUS-TRUTH-1, -2: apart too
+    gaps = [e for e in entries if e.get('id') not in unsupported and e.get('reason_class') not in apart]
+    if undecided:
+        out += ['### %s: %d' % (NOT_DECIDED_HEADING, len(undecided)), '']
+        out += not_established_lines(undecided[:MAX_ANNOTATIONS], env)
+        if len(undecided) > MAX_ANNOTATIONS:
+            out.append('- and %d more' % (len(undecided) - MAX_ANNOTATIONS))
+        out.append('')
     if env.get('colour') == 'green' and gaps:
         out += undecided_lines(gaps, env)          # issue #1193: by cause, largest first, then row by row
         out += not_established_lines(gaps[:MAX_ANNOTATIONS], env)
         if len(gaps) > MAX_ANNOTATIONS:
             out.append('- and %d more' % (len(gaps) - MAX_ANNOTATIONS))
+        out.append('')
+    for heading, group in ((NOT_BUILT_HEADING, [e for e in entries if e.get('reason_class') in (NOT_BUILT, NOT_FOOTED)]),
+                           (PART_UNREAD_HEADING, [e for e in entries if e.get('reason_class') == PART_UNREAD])):
+        if not group:                              # STATUS-TRUTH-1: each apart, after the steps the customer can take
+            continue
+        out += ['### %s: %d' % (heading, len(group)), '']
+        out += not_established_lines(group[:MAX_ANNOTATIONS], env)
+        if len(group) > MAX_ANNOTATIONS:
+            out.append('- and %d more' % (len(group) - MAX_ANNOTATIONS))
         out.append('')
     reqs = requirement_rows(env) if line is not None else None
     if reqs:                                      # serve-019: one line per requirement, under the not-established list
@@ -3529,6 +4404,8 @@ def agent_summary_markdown(envelope, now=None, *, include_adapter=True, footer=T
         out.append('%sNone of the readings is a verdict that checked something; a vacuous reading only says a domain '
                    'was empty. Read each status below for what was and was not checked.' % lead_nv)
     statuses = [s for s in fail_on if s != STRICT]
+    if 'fails' in statuses and (set(ASSUMED_DISPROVEN) & _verdicts(env)):
+        statuses.extend(grade for grade in ASSUMED_DISPROVEN if grade not in statuses)
     strict = (', or when an obligation marked security is not resolved, intent-bound ones included (strict)'
               if STRICT in fail_on else '')
     if statuses:                                  # R2-10 (b): the sentence names strict when it is set
@@ -3539,6 +4416,8 @@ def agent_summary_markdown(envelope, now=None, *, include_adapter=True, footer=T
                    'proven.' % code)
     elif reason == 'never' or not fail_on:
         out.append('Policy: readings never stop the job. This run: exit %s.' % code)
+    elif reason == 'could_not_look' and decided_no_rule(env):
+        out.append(NO_RULE_DECIDED_POLICY % code)
     elif reason == 'could_not_look':              # serve-016: the three new reasons
         out.append('Could not look: nothing could be read, so the job stops with exit %s.' % code)
     elif reason == PLATFORM_OWNED:                # serve-077 (3817 point 1): someone else's disproof, excluded
@@ -3622,7 +4501,7 @@ def agent_summary_markdown(envelope, now=None, *, include_adapter=True, footer=T
             if extra:
                 line += ' (%s)' % extra
             out.append(line)
-            if s == 'holds':
+            if s in POSITIVE:
                 out += _limit_lines(_limits_members([r])) + _held_lines(_held_of([r]))
             named = objects_text(env, r) if s == 'deviates' else None
             if named:                                     # issue #2176: one entry per object, its roles as a list
@@ -3730,12 +4609,12 @@ def scope_notes_line(envelope):
 def annotations(envelope):
     """`::error` for fails and `::warning` for deviates, fails first, at most fifty; first, for a selected scope, one
     `::notice` with its scope notes (`scope_notes_line`). serve-016: before them, the verdict line as the one first
-    notice; under the strict preset, after them, one `::notice` per not-established obligation (at most fifty)."""
+    notice; under the strict preset, after them, one `::notice` per not-established obligation, at most fifty in all (STEP-ROOM-2: past fifty, forty-nine and one that says how many more there are and that the verdict file lists them all)."""
     rows = envelope.get('rows') or []
     if envelope.get('colour') in COLOURS:         # R2-1: a row the checker kept on a refused machine is coverage
         read = _read_set(envelope)
         rows = [r for r in rows if r.get('machine') in read]
-    picked = [('error', r) for r in rows if r.get('status') == 'fails' and not turned(r)]
+    picked = [('error', r) for r in rows if r.get('status') in ('fails',) + ASSUMED_DISPROVEN and not turned(r)]
     picked += [('warning', r) for r in rows if r.get('status') == 'deviates' and not turned(r)]
     lines = []
     first = verdict_line(envelope)
@@ -3757,12 +4636,12 @@ def annotations(envelope):
         clause = basis_clause(r)
         msg = BASIS_JOIN + clause if clause else ''
         # issue #492: as in _row_extra, a reason taken from the witness defers to the fuller witness line
-        witness = witness_text(envelope, r) if r.get('status') == 'fails' and (
+        witness = witness_text(envelope, r) if r.get('status') in ('fails',) + ASSUMED_DISPROVEN and (
             not _extra_reason(r) or r.get('reason') == witness_words(envelope, r)) else None
         part = None
         if witness:
             part = str(witness)
-        elif _extra_reason(r):
+        elif _extra_reason(r) and reason_code(envelope.get('readings'), r) is None:     # STEP-WORDS-1
             gloss = bound_gloss(r.get('reason'))
             part = '%s%s' % (r.get('reason'), '; %s' % gloss if gloss else '')
         named = objects_text(envelope, r) if r.get('status') == 'deviates' else None
@@ -3779,17 +4658,24 @@ def annotations(envelope):
         if clause and len(text) > keep > 1:
             text = text[:keep - 1] + '…'
         msg = text + msg + tail
-        lines.append('::%s title=%s::%s' % (level, _cmd_prop(title), _cmd_data(msg)))
+        at = ''
+        if r.get('status') in ASSUMED_DISPROVEN:
+            loc = next((loc for loc in _pr_locators(envelope, None, r) if _PR_LOCATOR.fullmatch(loc)), None)
+            at = _cmd_where(*loc.rsplit(':', 1)) if loc else ''
+            if loc and loc not in msg:            # Include both the route and its source place even when the first witness has no locator.
+                msg += ' (' + loc + ')'
+        lines.append('::%s %stitle=%s::%s' % (level, at, _cmd_prop(title), _cmd_data(msg)))
     if first is not None:                         # serve-019: each requirement that does not hold, in the same words
-        # issue #5032: `requirement_line` bounds each part, so the line is never clipped whole (as in the summary)
-        for r in [r for r in requirement_rows(envelope) or () if r.get('state') != 'holds'][:MAX_ANNOTATIONS]:
+        for r in [r for r in requirement_rows(envelope) or () if r.get('state') != 'holds'][:MAX_ANNOTATIONS]:   # issue #5032: `requirement_line` bounds each part, so the line is never clipped whole (as in the summary)
             lines.append('::%s title=%s::%s' % ('error' if r.get('state') == 'disproven' else 'notice',
                                                 _cmd_prop('Assure requirement %s' % _clip(r.get('id'))),
                                                 _cmd_data(requirement_line(r, envelope), cap=None)))
     if first is not None and STRICT in ((envelope.get('policy') or {}).get('fail_on') or ()):
-        for e in [e for e in envelope.get('not_established') or () if isinstance(e, dict)][:MAX_ANNOTATIONS]:
-            lines.append('::notice title=%s::%s' % (_cmd_prop('Assure not established %s' % e.get('id')),
-                                                    _cmd_data(not_established_annotation(e, envelope))))
+        ne = [e for e in envelope.get('not_established') or () if isinstance(e, dict)]   # STEP-ROOM-2: fifty notices in all
+        for e in ne[:MAX_ANNOTATIONS - 1 if len(ne) > MAX_ANNOTATIONS else MAX_ANNOTATIONS]:
+            lines.append('::notice title=%s::%s' % (_cmd_prop('Assure not established %s' % e.get('id')), _cmd_data(not_established_annotation(e, envelope), cap=None)))
+        lines += ['::notice title=%s::%s' % (_cmd_prop('Assure not established (more)'), _cmd_data('%d more rows are not established and have no notice '
+                  'of their own: these notices show %d of %d. The verdict file lists all %d.' % (len(ne) - MAX_ANNOTATIONS + 1, MAX_ANNOTATIONS - 1, len(ne), len(ne))))] if len(ne) > MAX_ANNOTATIONS else []
     return lines
 
 
@@ -3997,11 +4883,16 @@ OUTCOME_WORDS = MappingProxyType({
     'key_expired': 'Assure did not run this check: the API key has expired.',
     'rotate_too_early': 'Assure did not rotate the key: its rotation window has not opened yet.',
     'rate_limited': 'Assure did not run this check: this account sent more requests than its rate allows just now.',
-    'credit_exhausted': "Assure did not run this check: this account's free credit is spent.",
+    'credit_exhausted': "Assure did not run this check: this account's free credit is spent. "
+                        f"Buy credit at {_outcomes.BUY_CREDIT_URL}.",
+    'credit_short': 'Assure needs more prepaid credit on this account to admit the request.',
+    'accounting_pending': 'Assure is waiting for the account ledger to reconcile this request.',
     'engine_digest_mismatch': 'Assure did not run this check: the engine files differ from their pinned release.',
     'collector_cannot_connect': 'Assure did not run this check: the collector could not connect to the database.',
     'collector_refused': 'Assure did not run this check: the collector refused something in the input it cannot read.',
     'profile_not_servable': 'Assure did not run this check: the profile is not qualified to serve yet.',
+    'profile_on_earlier_release': 'Assure did not run this check: this release does not read this profile, or does not read it on the stack declared, and an earlier release does.',
+    'profile_not_read_yet': 'Assure did not run this check: no release of Assure reads this profile yet, or none reads it on the stack declared.',
     'profile_refused': 'Assure gave no reading: the checker refused the collection or the declaration it was sent.',
     'input_too_large': 'Assure gave no reading: the application as sent is larger than this release reads.',
     # issue #5138: the checker, the server (a stored verdict that does not read, a restart) or the Action's own step
@@ -4017,10 +4908,10 @@ OUTCOME_WORDS = MappingProxyType({
     'server_fault': 'Assure gave no reading: the server could not serve a record it keeps.',
     'tier_excludes': "Assure did not run this check: this account's tier does not include the report.",
     'allowance_exhausted': "Assure did not run this check: this account's allowance is spent.",
-    'overage_ceiling': "Assure did not run this check: this month's overage would go over this account's ceiling.",
+    'overage_ceiling': "Assure did not run this check: this month's spending would go over this account's limit.",
     'daily_report_cap': 'Assure did not run this check: this account has had its reports for the day.',
     'job_ceiling': "Assure did not run this check: its quote is above this account's job ceiling.",
-    'tier_required': 'Assure did not run this check: paid formalisation needs a Premium account.',
+    'tier_required': "Assure did not run this check: paid formalisation is not part of this account's plan.",
     'billing_unavailable': "Assure did not change this account's tier: billing is not available on this server just "
                            'now.',
     # ACC-1: the account routes of a GitHub sign-in session (serve/accounts.py), which the Action never calls
@@ -4071,6 +4962,11 @@ def _outcome_line(failure_envelope):
         return _INPUT_WORDS.get(step, _INPUT_WORD)
     if f.get('outcome') == 'bad_input' and _names_a_file(f.get('detail')):
         return _FILE_WORD
+    rule = f.get('detail').get('rule') if isinstance(f.get('detail'), dict) else None
+    if f.get('outcome') in UNBOUND and rule in UNBOUND[f['outcome']]['rules']:
+        return UNBOUND[f['outcome']]['rules'][rule]['line']
+    if (f.get('outcome'), rule) in RULE_LINES:           # NO-OFF-ARM-2: the core gate's line
+        return RULE_LINES[(f.get('outcome'), rule)]
     return outcome_words(f.get('outcome'))
 
 
@@ -4104,7 +5000,8 @@ def failure_markdown(failure_envelope, reason=True):
 def _fault_lines(detail):
     """Customer feedback 18 Oct 2026: a declaration refusal's every fault, one line each (`<pointer> (keyword <k>):
     expected <shape>`), under a heading with the total `fault_count`, then `and N more` for the rows past the server's
-    cap; [] when the detail carries no rows."""
+    cap; [] when the detail carries no rows. DECLARATION-REFUSAL-WORDS-1: a refusal of the new core (its rule
+    DECLARATION_FORM_RULE) prints each fault's own plain sentence, its row's `text`."""
     faults = detail.get('faults') if isinstance(detail, dict) else None
     rows = [r for r in faults if isinstance(r, dict) and isinstance(r.get('pointer'), str)
             and isinstance(r.get('keyword'), str)] if isinstance(faults, list) else []
@@ -4113,7 +5010,11 @@ def _fault_lines(detail):
     total = detail.get('fault_count') if type(detail.get('fault_count')) is int else len(rows)
     total = max(total, len(rows))
     lines = [esc('Every fault in raw/declaration.json (%d):' % total), '']
+    plain = detail.get('rule') == _outcomes.DECLARATION_FORM_RULE
     for r in rows:
+        if plain and isinstance(r.get('text'), str) and r['text']:
+            lines.append('- %s' % esc(r['text']))
+            continue
         shape = r.get('expected') if isinstance(r.get('expected'), str) and r['expected'] else None
         lines.append('- %s' % esc('%s (keyword %s)%s' % (r['pointer'], r['keyword'],
                                                          ': expected %s' % shape if shape else '')))
@@ -4173,6 +5074,7 @@ PR_CATALOGUE_PHRASES = {'python-auth-declared-model': {
 # serve/requirements.py's default reason for a holding or disproven row: it says nothing about the rule, so the row's
 # own words (its matched obligation's reason) take its place
 PR_DEFAULT_REASONS = ('The matched methods hold within the stated observed bounds.',
+                      'The matched methods hold under the named assumptions within the stated observed bounds.',
                       'An applicable witnessed result contradicts the sentence.')
 # "Not checked yet": one plain sentence per reason class ({s}: "app" for a python-* profile, else "system")
 PR_UNCHECKED_WORDS = {
@@ -4189,7 +5091,12 @@ PR_UNCHECKED_WORDS = {
     'checker_contract': 'the profile failed its own verification; nothing for you to do, Symbolia repairs it',
     'scope_mismatch': 'no profile in this check reads this kind of rule',
     'not_understood': 'Assure could not read this line of requirements.md; write it as one sentence',
-    'duplicate_id': 'this id is used twice in requirements.md; give each rule its own id'}
+    'duplicate_id': 'this id is used twice in requirements.md; give each rule its own id',
+    # STATUS-MARKS-1 (the meaning reviewer's 136350): a line its author marked not in force
+    'not_in_force': 'marked as not in force yet, so left out of the check; remove the mark when it is in force'}
+PR_UNCHECKED_WORDS[NOT_DECIDED] = NOT_DECIDED_WORDS + '; nothing here says it is kept or broken'   # UNREAD-SENTENCE-1
+PR_UNCHECKED_WORDS[NOT_BUILT] = NOT_BUILT_WORDS          # STATUS-TRUTH-1: CLASS_OWNERS names neither class, so no
+PR_UNCHECKED_WORDS[PART_UNREAD] = PART_UNREAD_WORDS      # "nothing for you to do" is added to either
 PR_UNCHECKED_FALLBACK = 'the check could not decide this yet; the job summary gives the reason'
 # Journey F14 (#4994): the one-route promises the setup draft writes for Premium (serve/setup_draft.py PAID_CLASSES).
 # Premium decides each as a `route_requires` method; the free check cannot bind a sentence to one route
@@ -4395,7 +5302,8 @@ def _pr_label(env, req, row):
         if name and statements:
             # Uppercasing can expand a character; recap only the newly composed mapped name and parts.
             parts = [_clip(_pr_trim(x) or format_space(_clip(x)).strip()) for x in statements]
-            name = _clip(name) + ' · checked as: ' + '; '.join(parts)
+            said = NOT_DECIDED_MAPPED_PR if req.get('reason_class') == NOT_DECIDED else ' · checked as: '
+            name = _clip(name) + said + '; '.join(parts)
             if more:
                 name += '; %d more' % more
         elif name and why is not None:
@@ -4562,8 +5470,12 @@ def _pr_checked_words(env, req, row):
 
 
 def _pr_reason_class(env, row):
-    """A reading's reason class: its obligation's own `reason_class` in `readings` (vacuous, missing_method), else the
-    row's status."""
+    """A reading's reason class: NOT_DECIDED when its not-established entry reads that class, else its obligation's
+    own `reason_class` in `readings` (vacuous, missing_method), else the row's status."""
+    for e in env.get('not_established') or ():
+        if (isinstance(e, dict) and e.get('reason_class') in (NOT_DECIDED,) + KERNEL_CLASSES
+                and e.get('id') == row.get('id') and e.get('machine') == row.get('machine')):
+            return e['reason_class']                 # STATUS-TRUTH-1: its two classes as NOT_DECIDED
     try:
         rd = (env.get('readings') or {}).get(row.get('machine'))
         rd = rd.get('reading') if isinstance(rd, dict) and isinstance(rd.get('reading'), dict) else rd
@@ -4578,13 +5490,15 @@ def _pr_reason_class(env, row):
     return row.get('status')
 
 
-# Formal-model eligibility and its legacy wording remain available to callers. Requirement rows use the ordinary
-# reason-class wording; Free conversion belongs in the shared footer.
-PR_FORMALISE_WORDS = 'this profile does not check this yet; Premium can check it with a formal model of the rule'
+# Requirement rows use the ordinary reason-class wording; Free conversion belongs in the shared footer (the retired
+# formal-model row words are deleted, BILL-STRINGS-1).
 
 # #6332, Director 20/21 and 27 Oct: rows keep their ordinary undecided reason.
-# Only the footer names plans, counted from this app's served reading rows.
-PLAN_WORDS = {'premium': 'Premium', 'pro': 'Pro', 'enterprise': 'Enterprise'}
+# Only the footer names plans, counted from this app's served reading rows. BILL-STRINGS-1 (option A): a row's
+# `tier_needed` names the customer plan that decides it, Pro for both paid methods, and the line is said only while Pro
+# is on sale (serve.outcomes PRO_CREDIT_ON_SALE) and paid formalisation runs from its credit
+# (PRO_FORMALISATION_FROM_CREDIT, REVIEW F5); before both, no plan is named.
+PLAN_WORDS = {'premium': 'Pro', 'pro': 'Pro', 'enterprise': 'Enterprise'}
 
 
 def _pr_plan_needed(env, r):
@@ -4617,7 +5531,10 @@ def _pr_plan_needed(env, r):
 
 
 def additional_checks_line(env):
-    """One grounded footer line; count each requirement once, omit zero tiers."""
+    """One grounded footer line; count each requirement once, omit zero tiers; None while Pro is not on sale, or while
+    the paid formalisation these rows need does not run from prepaid credit."""
+    if not (_outcomes.PRO_CREDIT_ON_SALE and _outcomes.PRO_FORMALISATION_FROM_CREDIT):
+        return None
     counts = {'premium': 0, 'pro': 0}
     seen = set()
     for r in requirement_rows(env) or ():
@@ -4628,8 +5545,11 @@ def additional_checks_line(env):
         need = _pr_plan_needed(env, r)
         if need is not None:
             counts[need] += 1
-    return '; '.join('%s can decide %d additional checks' % (PLAN_WORDS[tier], count)
-                     for tier, count in counts.items() if count) or None
+    words = {}
+    for tier, count in counts.items():
+        if count:
+            words[PLAN_WORDS[tier]] = words.get(PLAN_WORDS[tier], 0) + count
+    return '; '.join('%s can decide %d additional checks' % (word, count) for word, count in words.items()) or None
 
 
 # Night read of #5006 at a860ed09 (HIGH-1): the paid formalisation serves only the profiles the bound Premium runner
@@ -4655,10 +5575,19 @@ def _pr_pg_intent_words(env, rows):
     if env.get('profile') != pg_nextsteps.PROFILE:
         return None
     return '; '.join(dict.fromkeys(text for r in rows if r.get('status') == 'needs_intent'
-                                   for text in [pg_nextsteps.step(r.get('id'))] if text)) or None
+                                   for text in [_pg_core_step(env, r.get('id')) or pg_nextsteps.step(r.get('id'))]
+                                   if text)) or None
 
 
-def _pr_unchecked_words(env, cls, coverage=False, paid=False):
+def _pg_core_step(env, ob_id):
+    """OBSERVED-PG-ROAD-2: pg_nextsteps.core_step for `ob_id` on the new core's observed PostgreSQL road, else None."""
+    if not isinstance(env, dict) or env.get('profile') != pg_nextsteps.PROFILE or not _kernel_road(env):
+        return None
+    files = env.get('input').get('files') if isinstance(env.get('input'), dict) else ()
+    return pg_nextsteps.core_step(ob_id, pg_nextsteps.declaration_sent(files))
+
+
+def _pr_unchecked_words(env, cls, coverage=False, paid=False, row=None):
     """The plain sentence for a reason class; "nothing for you to do" when the class is Symbolia's, and "your agent
     can propose coverage" in its place for a row whose coverage step is set (issue #4363). codex-conflicts 4229: a row
     the footer counts as paid-supported (`_pr_paid_row`) has a step, the footer's Premium plan, so it reads the plain
@@ -4668,6 +5597,10 @@ def _pr_unchecked_words(env, cls, coverage=False, paid=False):
         words = PR_VACUOUS_OBSERVED.format(s=s)
     elif cls == 'needs_intent' and env.get('profile') == HTTP_PROFILE:    # serve-041: no HTTP requirement can hold yet
         words = PR_HTTP_NEEDS_INTENT
+    elif cls == 'missing_baseline' and baseline_disagrees(env.get('profile'), env.get('readings')) is not None:
+        words = BASELINE_DISAGREE_UNCHECKED      # STEP-WORDS-1: the record disagrees about this release
+    elif row is not None and kernel_pair_words(env, row) is not None:     # DECLARATION-JUDGE-1: any class; was
+        words = kernel_pair_words(env, row)     # cls == 'representation' and ...; STEP-WORDS-1; NOT-DECIDED-PAIR-WORDS-1
     else:
         words = PR_UNCHECKED_WORDS.get(cls, PR_UNCHECKED_FALLBACK).format(s=s)
     if paid:
@@ -4687,6 +5620,8 @@ def _pr_locators(env, req, row):
         out.append(requirement_locator(req))
     if isinstance(row, dict):
         ob = _pr_reading_ob(env, row)
+        if env.get('profile') in ('typescript-express-declared-model', 'typescript-nextjs-declared-model') and row.get('counterexample'):
+            out.append('{source}:{line}'.format(**row['counterexample']))
         if isinstance(ob, dict):
             ws = ob.get('witnesses') if isinstance(ob.get('witnesses'), list) else [ob.get('witness')]
             for w in ws + [ob]:
@@ -4879,7 +5814,7 @@ def _pr_route_broken(env, req):
         who = 'a caller without the role %s' % role
     also = []
     for other in requirement_rows(env) or ():
-        if other is not req and other.get('state') == 'holds':
+        if other is not req and other.get('state') == 'holds' and not assumed_grades(other):     # S2-1
             also += [r for s, r, ro, _, _ in _pr_route_evidence(other) if s == 'holds' and ro == role]
     guard = _pr_role_guard(env)
     return {'what': '%s is reachable by %s' % (route, who), 'route': route, 'role': role,
@@ -4978,6 +5913,8 @@ def _pr_item(env, finding, by_id, by_ob):
                 'signout': signout, 'route': route, **({'mapped': True} if name and _checked_as(req) else {})}
     text = _pr_obligation_text(env, row) if row.get('id') is not None else _clip(ob_id)
     plain = _pr_fill(env, row, 'plain_broken') if row.get('id') is not None else None
+    if env.get('profile') in ('typescript-express-declared-model', 'typescript-nextjs-declared-model') and row.get('counterexample'):
+        plain = row['reason']
     return {'label': lab, 'name': name, 'text': text,
             'what': _with_premise(plain or row.get('status_text') or (label(row['status']) if row.get('status') else None),
                                   [row]),     # codex-conflicts 4363: a broken row keeps its served premise
@@ -5413,10 +6350,10 @@ def _pr_unread(env, kinds=None):
 
 
 def _pr_unread_words(unread, where=None):
-    """'Assure could not read <what> at <where>[, ... and ...], so it checked nothing in this change.': plain text
+    """'Assure could not read <what> at <where>[, ... and ...], so it decided no rule in this change.': plain text
     (the proof tree) when `where` is None, else Markdown with each `what` a code span (`_PR_UNREAD_WHAT` admits no
     character Markdown reads) and each locator rendered by `where` (a link or code span, `_pr_where`)."""
-    return 'Assure could not read %s, so it checked nothing in this change.' % _pr_unread_parts(unread, where)
+    return 'Assure could not read %s, so it decided no rule in this change.' % _pr_unread_parts(unread, where)
 
 
 def _pr_unread_parts(unread, where=None):
@@ -5446,8 +6383,9 @@ def pr_reading(envelope):
     - stops: {kind: count} of the findings that bind the exit (`binding_reason`) and are not broken rules, by kind
       ('deviates', 'not_proven', 'strict', 'chosen'); loose: the deviations and others that do not bind, so the
       deviations and others count sum(stops) + loose, none in both;
-    - holds: the requirement rows that hold, then the `holds` readings on read machines no requirement row names, each
-      {label, name, checked} (`_pr_label`, `_pr_checked`);
+    - holds: the requirement rows that plainly hold, then the `holds` readings on read machines no requirement row
+      names, each {label, name, checked} (`_pr_label`, `_pr_checked`); S2-1: a row that holds on an assumed grade
+      (`assumed_grades`) is in neither list, the conditional section carries it as it carries such an obligation;
     - unchecked: every other requirement row and reading, vacuous ones included (never shown as holds), and a reading
       the checker kept on a refused machine as not observed, each {label, name, requirement, words}: the plain
       sentence for its reason class (`_pr_unchecked_words`), None when `unread` is the reason for all of them."""
@@ -5458,6 +6396,7 @@ def pr_reading(envelope):
     broken, others, red_dev = [], [], set()
     stops, loose = {}, 0
     shown_reqs, shown_rows, shown_ids = set(), set(), set()
+    assumed = [r for r in decided_rows(env) if r.get('status') in ASSUMED_GRADES]
     for f in red:
         kind, ob_id, row = f
         binds = binding_reason(env, f) is not None
@@ -5478,6 +6417,15 @@ def pr_reading(envelope):
             red_dev.add((row.get('machine'), row.get('id')))
         elif kind == 'disproven':
             item['basis_clause'] = basis_clause(row)
+            if isinstance(row, dict) and row.get('status') in ASSUMED_DISPROVEN:
+                item['conditional_grade'] = row['status']
+                witness = witness_words(env, row) or row.get('reason')
+                if witness:
+                    item['what'] = witness
+                # rule 2 (SERIES 2 mend 2): the lines beneath its grade: its requirement row's (every obligation
+                # it matched), else its own reading's
+                item['assumes'] = assumption_lines(by_id.get(item['requirement'])
+                                                   if item['requirement'] is not None else row)
             broken.append(item)
         else:
             others.append((kind, item))
@@ -5506,10 +6454,12 @@ def pr_reading(envelope):
         if r.get('id') in shown_reqs:
             continue
         shown_reqs.add(r.get('id'))
+        if r.get('state') == 'holds' and assumed_grades(r):
+            continue    # S2-1: the conditional section carries it, as it carries an assumed-grade obligation (below)
         lab, name = _pr_label(env, r, None)
         if r.get('state') == 'holds':
             holds.append({'label': lab, 'name': name, 'checked': _pr_checked(env, r, None), 'requirement': r.get('id'),
-                          'basis_clause': basis_clause_of(_basis_accounting_rows(env, r)),
+                          'basis_clause': pr_holds_basis_clause(_basis_accounting_rows(env, r)),
                           **({'mapped': True} if name and _checked_as(r) else {}),
                           **_limits_members(_basis_accounting_rows(env, r)),
                           **_held_item(_basis_accounting_rows(env, r))})
@@ -5551,21 +6501,30 @@ def pr_reading(envelope):
                 unchecked.append(dict(ids, label=lab, name=name, requirement=None, cls='needs_intent',
                                       words='machine not read; ' + intent, coverage=True))
             continue                                   # the intent step never asserts a machine was read
+        elif r.get('status') in ASSUMED_GRADES and not turned(r):
+            continue  # The conditional section carries the evidence and closer.
         elif r.get('status') == 'holds':
             holds.append(dict(ids, label=lab, name=name, checked=_pr_checked(env, None, r), requirement=None,
-                              basis_clause=basis_clause(r), **_limits_members([r]), **_held_item([r])))
+                              basis_clause=pr_holds_basis_clause([r]), **_limits_members([r]), **_held_item([r])))
         else:
             cls = _pr_reason_class(env, r)
+            express_work = r.get('reason') if (r.get('id') in ('EXPRESS-AUTH-1', 'NEXTJS-AUTH-1') and r.get('act')
+                                               and r.get('word') == 'not_established') else None
             said = 'vacuous' if _empty_domain(r, env) else cls      # issue #4626: an empty domain, nothing to check
             unchecked.append(dict(ids, label=lab, name=name, requirement=None, cls=cls,
-                                  words=None if unread else _with_premise(_pr_pg_intent_words(env, [r]) or
-                                              _pr_unchecked_words(env, said, key in counted_obs), [r]),     # codex-conflicts 4363
-                                  quiet=cls == 'vacuous' or CLASS_OWNERS.get(cls) == 'symbolia'))
+                                  words=None if unread else _with_premise(express_work or _pr_pg_intent_words(env, [r]) or
+                                              _pr_unchecked_words(env, said, key in counted_obs, row=r),  # STEP-WORDS-1
+                                              [r]),     # codex-conflicts 4363
+                                  # STATUS-TRUTH-1: a rule not built asks nothing of anyone, as missing_method did;
+                                  # part_unread is listed, since the customer's own files may decide it
+                                  quiet=cls in ('vacuous', NOT_BUILT, NOT_FOOTED) or CLASS_OWNERS.get(cls) == 'symbolia'))
     if gate_stopped(env):
         no_reading = ('No reading: input integrity. The input integrity gate stopped the check, so no rule was read: '
                       '%s' % _clip(env.get('a0')))
     elif env.get('outcome') != 'verdict' and unread:
         no_reading = _pr_unread_words(unread)       # issue #3146: the line it could not read
+    elif env.get('outcome') != 'verdict' and (review := _express_review(env)) is not None:
+        no_reading = review['reason']
     elif env.get('outcome') != 'verdict':
         no_reading = ('No verdicts: none of the readings is a verdict that checked something, so no rule was read; '
                       'a vacuous reading only says a domain was empty.')
@@ -5575,6 +6534,7 @@ def pr_reading(envelope):
         no_reading = None
     return {'no_reading': no_reading, 'red': red, 'broken': broken, 'deviations': deviations, 'others': others,
             'holds': holds, 'unchecked': unchecked, 'unread': unread,
+            **({'assumed': assumed} if assumed else {}),
             'app_unread': bool(unread) and not read, 'stops': stops, 'loose': loose}
 
 
@@ -5587,14 +6547,16 @@ def pr_heading(reading, setup=False):
     and other kinds add up to the red findings. F10: on a setup run (`setup`, the pull request adds Assure's own
     workflow) the rules are 'broken in your code': the change did not break them."""
     parts = []
-    n = len(reading['broken'])
+    n = sum('conditional_grade' not in item for item in reading['broken'])
     if reading.get('app_unread'):
         return PR_UNREAD_HEAD                         # issue #3174: no machine read, the lines it could not read named
     if reading['no_reading'] is not None:
         parts.append(NO_READING_HEAD)
     if reading['no_reading'] is None and n == 0 and reading.get('stops'):
         parts.append(PR_STOPPED_HEAD)                 # the job is stopped and no rule is broken: said first
-    if reading['no_reading'] is None or n:
+    if reading.get('assumed'):
+        parts.append(_conditional_counts(reading['assumed']))
+    if (reading['no_reading'] is None and not reading.get('assumed')) or n:
         parts.append('%s broken %s' % ('no rule' if n == 0 else _plural(n, 'rule', 'rules'),
                                        'in your code' if setup else 'by this change'))
     if reading['deviations']:
@@ -5672,7 +6634,8 @@ def _pr_broken(item, repository, commit, requirements_file=None, setup=False):
     name = _esc_line(item['name']) if item.get('mapped') else esc(item['name'])
     head = ('%s (%s)' % (name, esc(item['label'])) if item['name'] else esc(item['label']))
     clause = BASIS_JOIN + esc(item['basis_clause']) if item.get('basis_clause') else ''
-    out = ['### Broken: %s%s' % (head, '' if item.get('signout') or item['what'] else clause), '']
+    grade = label(item['conditional_grade']).capitalize() if 'conditional_grade' in item else 'Broken'
+    out = ['### %s: %s%s' % (grade, head, '' if item.get('signout') or item['what'] else clause), '']
     where = ', '.join(_pr_where(x, repository, commit) for x in item['locators'])
     parts, lead = [], 'Found in your code' if setup else 'What this change does'
     if item.get('signout'):
@@ -5749,9 +6712,9 @@ def _pr_closing(env, commit, read=True, names=None):
 
 # The Director, 14 Oct 2026: "after the $1 ends the comment says please buy credits or upgrade". Free credits are not
 # purchasable (assure/pricing.py: paying begins at the USD 20 tier), so the line offers the Premium upgrade only.
-PR_SPENT_WORDS = ('Your free USD 1 for reading your requirements and writing reports is used up. '
+PR_SPENT_WORDS = ('Your free starter balance for reading your requirements and writing reports is used up. '
                   'The checks above still run.')
-PR_SPENT_UPGRADE = 'To keep Assure reading your own words, upgrade to Premium (USD 20 a month):'
+PR_SPENT_UPGRADE = 'To keep Assure reading your own words, add prepaid credit on Pro:'   # with a link only (Pro on sale)
 # a requirement line left unread because the shared free balance was spent (#2315's `requirements_compilation` block,
 # status `refused` with refusal `allowance_exhausted`, on a verdict carrying the spent notice): said on its "Not
 # checked yet" row
@@ -5774,27 +6737,30 @@ def _spent_notice(up):
 # The header then carries the comment's one link: the bottom upgrade line and every other upsell line leave that
 # comment. Paid accounts and gifts carry no free `upgrade` url, so they never read a header.
 PR_HEADER_BALANCE = ('**Reports and requirements translation used up.** This check ran, but the written report and '
-                     'plain-language requirement reading need credit. Upgrade to continue.')
-PR_HEADER_CREDIT = '**Credits fully used. The check could not be completed.** Upgrade to continue.'
-CREDIT_HEADERS = (PR_HEADER_BALANCE, PR_HEADER_CREDIT)
-PR_HEADER_STEP = 'Upgrade with the link above to continue.'     # the refused comment's next step under the header
+                     'plain-language requirement reading need credit. Buy credit to continue.')
+PR_HEADER_CREDIT = '**There is insufficient available credit for this check.**'
+PR_HEADER_KEYLESS = '**The limit for checks without a key has been reached.**'
+CREDIT_HEADERS = (PR_HEADER_BALANCE, PR_HEADER_CREDIT, PR_HEADER_KEYLESS)
+PR_HEADER_STEP = 'Add prepaid credit in OpenPremise and run the check again.'
+PR_OPENPREMISE_FOOTER = 'Learn more at [OpenPremise](https://openpremise.com).'
+_PR_CREDIT_REFUSALS = frozenset({
+    'credit_exhausted', 'insufficient_credit', 'credit_short',
+})
 _VERDICT_SCHEMA = 'assure.serve.verdict/v1'          # serve/envelope.py VERDICT_SCHEMA (render imports no serve module)
 
 
 def credit_header(envelope):
-    """The comment's header line for a Free account whose credit is used up, or None: PR_HEADER_CREDIT and the link for
-    a `credit_exhausted` refusal carrying a free `upgrade` block (at the top or in `detail`); PR_HEADER_BALANCE and the
-    link for a verdict whose free `upgrade` block carries the spent notice (`_spent_notice`, the shared USD 1)."""
+    """The comment's credit notice, with navigation in the common footer."""
     env = envelope if isinstance(envelope, dict) else {}
     detail = env.get('detail') if isinstance(env.get('detail'), dict) else {}
     block = env.get('upgrade') if 'upgrade' in env else detail.get('upgrade')
-    url = _free_upgrade_url(block)
-    if url is None:
-        return None
-    if env.get('outcome') == 'credit_exhausted':
-        return '%s <%s>' % (PR_HEADER_CREDIT, url)
-    if env.get('schema') == _VERDICT_SCHEMA and _spent_notice(block):
-        return '%s <%s>' % (PR_HEADER_BALANCE, url)
+    outcome = env.get('outcome')
+    if outcome == 'keyless_cap' or detail.get('rule') == 'keyless_cap':
+        return PR_HEADER_KEYLESS
+    if isinstance(outcome, str) and outcome in _PR_CREDIT_REFUSALS:
+        return PR_HEADER_CREDIT
+    if env.get('schema') == _VERDICT_SCHEMA and _free_upgrade_url(block) is not None and _spent_notice(block):
+        return PR_HEADER_BALANCE
     return None
 
 
@@ -5816,20 +6782,19 @@ def pr_spent_line(envelope):
 # Issue #3219: the plan as a positive fact, read from the account's `GET /v1/usage` after the check (the ruling of 18
 # Oct 2026: the plan and the check credit stay out of the verdict). The names follow serve/api.py GIFT_PLAN_NAMES; an
 # unknown tier id is named by its id. On Premium and Pro (`hosted/tiers.json` `credit: null`, issue #2767) the free
-# check credit does not bound checks, is not topped up, and at zero checks still run. REFUTATION-r1 MEDIUM-2: what
+# check credit does not bound checks, and at zero checks still run. REFUTATION-r1 MEDIUM-2: what
 # `charged: true` means is said on those two plans only (CHARGED_WORDS_TIERS), the plans the customer docs name; a
 # Symbolia internal account's charge rows are left out of `checks` (serve/meter.py `internal`, #2856), so any other
 # tier's checks line gives the count alone. REFUTATION-r2 (#5688 MEDIUM-1): an account on Premium or Pro can carry
 # the `internal` flag too, and `GET /v1/usage` does not say so, so CHECKS_PAID_LINE names that exception itself.
-PLAN_NAMES = {'free': 'Free', 'usd_20': 'Premium', 'usd_200': 'Pro', 'usage': 'Usage', 'enterprise': 'Enterprise',
-              'internal': 'Internal'}
+PLAN_NAMES = {'free': 'Free', 'usd_200': 'paid', 'enterprise': 'Enterprise', 'internal': 'Internal', 'pro': 'Pro',
+              **RETIRED_PLAN_NAMES}
 PLAN_LOG_LINE = 'Assure: plan %s (%s)'
 PLAN_LINE = 'Plan: %s (%s).'
 CHECKS_FREE_LINE = 'Checks: %d on this account; check credit USD %.4f of USD %.2f left.'
-CHECKS_PAID_LINE = ('Checks: %d on this account; on Premium and Pro, `charged: true` means this check is counted in '
+CHECKS_PAID_LINE = ('Checks: %d on this account; on this plan, `charged: true` means this check is counted in '
                     'these checks, except on a Symbolia internal account, whose checks are not counted here. The free '
-                    'check credit does not limit checks on these plans: it is not topped up, and at zero checks still '
-                    'run.')
+                    'check credit does not limit checks on this plan: at zero, checks still run.')
 CHECKS_COUNT_LINE = 'Checks: %d on this account.'
 CHARGED_WORDS_TIERS = ('usd_20', 'usd_200')
 _PLAN_ID = re.compile(r'[a-z0-9_]{1,32}')
@@ -5889,24 +6854,25 @@ def plan_lines(usage_doc):
 
 
 def footer_plan_lines(usage_doc):
-    """Issue #3219 (pre-check r3 finding 8): the pull request comment footer's plan lines. On the free plan the plan
-    line, then the check credit line (`_free_credit_line`, when the document states it), as the ruling of 18 Oct 2026
-    names the comment footer on every plan; only the free job summary leaves them out (`plan_lines`), held equal to a
-    local run's. On any other tier, `plan_lines`."""
+    """Render the account's check count and current plan words for a pull request."""
     plan = plan_of(usage_doc)
-    if plan is None or plan[1] != 'free':
-        return plan_lines(usage_doc)
-    credit = _free_credit_line(usage_doc)
-    return [PLAN_LINE % plan] + ([credit] if credit is not None else [])
+    lines = [PLAN_LINE % plan] if plan is not None and plan[1] in ('free', 'pro', 'enterprise', 'internal') else []
+    if plan is not None and plan[1] == 'free':
+        credit = _free_credit_line(usage_doc)
+        if credit is not None:
+            return lines + [credit]
+    count = _checks_of(usage_doc) if isinstance(usage_doc, dict) else None
+    return lines + ([CHECKS_COUNT_LINE % count] if count is not None else [])
 
 
-# Issue #4576 (launch, conversion; the Director, 18 Oct 2026: "proof trees on premium (and notifying free tier
-# customers to upgrade to see the proof tree), conversion mechanisms front and centre"): one fixed template line, never
-# model text, for every free account's comment from its first run. The link is the server's own upgrade url
-# (serve/api.py `upgrade_for`: the Payment Link with the account's `client_reference_id`). The readable-report
-# comment footer appends the line through `premium_tree_line`, so the words live here only.
-PREMIUM_TREE_WORDS = 'Your proof tree for this change is on Premium (USD 20 a month):'
-# serve/api.py GIFT_LINE's fixed start: a gifted Premium or Pro plan receives no Free proof-tree promotion.
+# Issue #4576 (launch, conversion; the Director, 18 Oct 2026, "conversion mechanisms front and centre"): one fixed
+# template line, never model text, for every free account's comment from its first run. The link is the server's own
+# upgrade url (serve/api.py `upgrade_for`: the Payment Link with the account's `client_reference_id`). The comment
+# footer appends the line through `free_upgrade_line`, so the words live here only. PLAN-GATES-OUT-1 (the Director,
+# 29 Nov 2026: the hosted service returns what a self-hosted core returns, on every plan): the line said the proof tree
+# was on Pro; every plan reads the tree, so it says what the link does, the words of serve/api.py UPGRADE_LINE.
+FREE_UPGRADE_WORDS = 'Add prepaid credit to this account here:'
+# serve/api.py GIFT_LINE's fixed start: a gifted Premium or Pro plan receives no Free promotion.
 # A complete ending-gift block has its separate renewal notice and link. Render ships in the Action without the API;
 # a test holds this prefix equal to the producer's.
 GIFT_LINE_PREFIX = 'To keep it, upgrade at '
@@ -5937,21 +6903,14 @@ def _free_upgrade_url(block):
     return url
 
 
+# The footer reads the account from the server's `upgrade` block (`_free_upgrade_url`): a free account carries
+# `upgrade_for`'s; a paid account none, but a gifted plan in its last 30 days carries `gift_upgrade_for`'s, read as paid.
 # Launch scope (the Director, 12081, MUST item 3: readable and converting): every free comment ends with this sentence,
 # then the upgrade line: the server's own (`upgrade.line`, escaped as the summary prints it); a malformed line prints
 # no closing link (#4577's pin). Paid accounts and gifts read neither Free-promotion line (`_free_upgrade_url`, #4611);
 # a complete ending-gift block can instead carry its separate renewal notice and link.
 PR_VERIFY_MORE = 'Verify more of your requirements.'
 
-# The Premium footer cases (chief of staff 4967/4973): one fixed line per comment, chosen by the account (the server's
-# `upgrade` block read by `_free_upgrade_url`: a free account carries `upgrade_for`'s; a paid account none, but
-# a gifted plan in its last 30 days carries `gift_upgrade_for`'s, read as paid) and by whether the run decided. Never in
-# a row.
-PREMIUM_DECIDES_MORE = 'Premium decides more checks.'
-PREMIUM_MAY_COVER = ("Premium may cover this. We're building priority coverage for premium customers continuously. "
-                     "Cancel any time.")
-PREMIUM_NOT_YET = ("Premium could not decide this yet. We're building priority coverage for premium customers "
-                   "continuously.")
 
 
 def premium_case_line(envelope, decided):
@@ -5982,16 +6941,16 @@ def pr_verify_more(envelope):
     return ['', PR_VERIFY_MORE, '', '%s <%s>' % (_esc_line(words), url)]
 
 
-def premium_tree_line(envelope):
-    """'Your proof tree for this change is on Premium (USD 20 a month): <url>' for a verdict or failure envelope that
+def free_upgrade_line(envelope):
+    """'Add prepaid credit to this account here: <url>' (FREE_UPGRADE_WORDS) for a verdict or failure envelope that
     carries a free account's `upgrade` block (at the top, or in a failure's `detail`), else None: a paid account
     (no block), a gifted plan, a url that is not the server's payment link. One fixed line for the PR comment and the
-    readable report alike."""
+    readable report alike (issue #4576's `premium_tree_line`, renamed by PLAN-GATES-OUT-1 with its words)."""
     env = envelope if isinstance(envelope, dict) else {}
     url = _free_upgrade_url(env.get('upgrade'))
     if url is None and isinstance(env.get('detail'), dict):
         url = _free_upgrade_url(env['detail'].get('upgrade'))
-    return None if url is None else '%s <%s>' % (PREMIUM_TREE_WORDS, url)
+    return None if url is None else '%s <%s>' % (FREE_UPGRADE_WORDS, url)
 
 
 def _pr_spent_rows(env):
@@ -6014,22 +6973,25 @@ def _pr_unread_row(r):
 # Issue #2651: the footer's link to the check's proof tree, served by the API (`GET /v1/trees/{id}?exp=&sig=`, or,
 # issue #4326, `GET /v1/checks/{id}/tree`; `tree_url_ok` below). The suffix is where layer 2 appends its formal-model
 # status (" · formal model current"); layer 1 writes none.
-PR_TREE_LINE = 'Proof tree: %d of %d checks proven%s →'
+PR_TREE_LINE = 'Proof tree: %d of %d checks hold%s →'
+# SERIES 2 mend 2 (the meaning reader's point 3, its words): the checks that hold on named assumptions, when any do, so
+# a tree whose checks all hold on assumptions does not read as empty (the tree dict's `assumed`, proof_tree.on_assumptions)
+PR_TREE_ASSUMED = ', %d on named assumptions'
 # Issue #1226 (launch slice): the line a Premium check's comment carries while its repository's formal model is being
 # built (the verdict's `formal_model_status`, serve/upgrade_build.py `building`; a test holds the two lines equal).
-PR_BUILDING_LINE = ('Formal model: Premium is building it from this check. It appears in this comment on your next '
+PR_BUILDING_LINE = ('Formal model: Assure is building it from this check. It appears in this comment on your next '
                     'Assure run, a few minutes from now.')
 
 
 # Issue #4321: the line for a build that was released (formalised nothing, charge 0): why, and what happens next
 # (serve/upgrade_build.py `RELEASED_LINE`; a test holds the two lines equal).
-PR_RELEASED_LINE = ('Formal model: Premium did not build it from this repository\'s check: the build was released '
-                    '(`%s`) and nothing was charged. Premium\'s monthly remodel tries again at the start of your next '
+PR_RELEASED_LINE = ('Formal model: Assure did not build it from this repository\'s check: the build was released '
+                    '(`%s`) and nothing was charged. The monthly remodel tries again at the start of your next '
                     'monthly period (%s), from your account\'s newest check, now this repository\'s.')
 # REFUTATION-r1 HIGH-1: the account's newest check is another repository's, so the remodel builds that one
 # (serve/upgrade_build.py `RELEASED_ELSEWHERE_LINE`, `remodel_period`)
-PR_RELEASED_ELSEWHERE_LINE = ('Formal model: Premium did not build it from this repository\'s check: the build was '
-                              'released (`%s`) and nothing was charged. Premium\'s monthly remodel at the start of '
+PR_RELEASED_ELSEWHERE_LINE = ('Formal model: Assure did not build it from this repository\'s check: the build was '
+                              'released (`%s`) and nothing was charged. The monthly remodel at the start of '
                               'your next monthly period (%s) builds one model for your account, from its newest '
                               'check, now another repository\'s: this repository is tried again only when its check '
                               'is your account\'s newest.')
@@ -6102,17 +7064,43 @@ def tree_url_ok(url, bases=()):
     return False
 
 
+
+# PRE-PIN-WORDS-1 (the Director's row 31, 2026-11-30T21:08:59Z: "Stored methods: say plainly, on the surface and in the
+# notes, that they are not evaluated at v0.2.0"): the one source of the sentence every surface says where a stored
+# method would have been evaluated on a check this release's own core answered: the verdict's warning
+# (serve.envelope.stored_unevaluated), the comment's formal model line (`pr_formal_model_line`) and the proof tree's
+# layer 2 (serve.proof_tree.formal_model). `ids`, the requirements a stored method states; none on a surface that names
+# no requirement.
+STORED_ONE = ('A method for requirement %s is stored in your saved model; this release does not evaluate stored methods, '
+              'so nothing in this answer rests on it.')
+STORED_MANY = ('Methods for requirements %s are stored in your saved model; this release does not evaluate stored '
+               'methods, so nothing in this answer rests on them.')
+STORED_NONE_NAMED = 'This release does not evaluate stored methods, so nothing in this answer rests on them.'
+
+
+def stored_methods_sentence(ids=()):
+    ids = list(ids or ())
+    if not ids:
+        return STORED_NONE_NAMED
+    if len(ids) == 1:
+        return STORED_ONE % ids[0]
+    return STORED_MANY % (', '.join(ids[:-1]) + ' and ' + ids[-1])
+
+
 def pr_tree_line(tree, bases=()):
-    """'[Proof tree: X of Y checks proven →](<url>)' for `tree` {url, proven, total[, suffix]} whose url passes
-    `tree_url_ok` for `bases` and whose counts are integers with 0 <= X <= Y and Y > 0 (issue #3174: never "0 of
-    0"); None otherwise (no line)."""
+    """'[Proof tree: X of Y checks hold →](<url>)' for `tree` {url, proven, total[, assumed][, suffix]} whose url
+    passes `tree_url_ok` for `bases` and whose counts are integers with 0 <= X <= Y and Y > 0 (issue #3174: never "0 of
+    0"); None otherwise (no line). SERIES 2 mend 2: an integer `assumed` N above zero with X + N <= Y adds
+    ", N on named assumptions" after "hold" (PR_TREE_ASSUMED); with none the line is as it was."""
     t = tree if isinstance(tree, dict) else {}
     x, y = t.get('proven'), t.get('total')
     if type(x) is not int or type(y) is not int or not 0 <= x <= y or y == 0 or not tree_url_ok(t.get('url'), bases):
         return None
+    n = t.get('assumed')
+    assumed = PR_TREE_ASSUMED % n if type(n) is int and 0 < n <= y - x else ''
     counts = formal_model_counts(t.get('formal_model'))
     suffix = '' if counts is None else FORMAL_MODEL_SUFFIX % counts[:2]
-    return '[%s](%s)' % (PR_TREE_LINE % (x, y, suffix), t['url'])
+    return '[%s](%s)' % (PR_TREE_LINE % (x, y, assumed + suffix), t['url'])
 
 
 # Issue #3881: the verdict's `formal_model` ({model_id, built_at, sentences: [{sentence, state}]}) in the comment.
@@ -6164,7 +7152,8 @@ def _formal_model_state(row, env):
                    if isinstance(m, dict) and isinstance(m.get('id'), str) and _PR_NAME.fullmatch(
                        m['id'].replace('-', '_'))]
             if ids:
-                return FORMAL_MODEL_CATALOGUE['holds' if req.get('state') == 'holds' else 'other'] % ', '.join(
+                plain = req.get('state') == 'holds' and not assumed_grades(req)          # S2-1
+                return FORMAL_MODEL_CATALOGUE['holds' if plain else 'other'] % ', '.join(
                     dict.fromkeys(ids))
     return FORMAL_MODEL_STATES[row['state']]
 
@@ -6180,7 +7169,9 @@ def pr_formal_model_line(tree, bases=(), env=None):
              for r in rows[:FORMAL_MODEL_LINES]]
     if len(rows) > FORMAL_MODEL_LINES:
         parts.append('and %d more' % (len(rows) - FORMAL_MODEL_LINES))
-    return 'Formal model: ' + '; '.join(parts)
+    line = 'Formal model: ' + '; '.join(parts)
+    # PRE-PIN-WORDS-1: on a check this release's own core answered, a modelled sentence's stored method is not evaluated
+    return line + '. ' + stored_methods_sentence() if counts[0] and _kernel_road(env) else line
 
 
 # Issue #6055 ("Refresh my model"; the Director, 23 Oct 2026): when the saved formal model predates this code (the
@@ -6188,7 +7179,7 @@ def pr_formal_model_line(tree, bases=(), env=None):
 PR_MODEL_REFRESH_LINE = ("This check's result stands; your saved formal model predates this code. Refresh it with "
                          '`%s` (USD %s %s).')
 # refutation-pr6142-001 MEDIUM-2: the amount is what is paid (the hold's draw), named by where it comes from
-PR_MODEL_REFRESH_METERED = {'allowance': 'from your allowance', 'overage': 'as overage'}
+PR_MODEL_REFRESH_METERED = {'allowance': 'from your allowance', 'overage': 'in additional charges'}
 # issue #6259: a split draw (part allowance, part overage) names both parts; the overage part is `overage_usd`
 PR_MODEL_REFRESH_SPLIT = '%s from your allowance + USD %s'      # then 'as overage'
 _PR_REFRESH_ROUTE = 'POST /v1/premium/recheck'
@@ -6214,7 +7205,7 @@ def pr_model_refresh_line(env):
     if r['metered'] == 'overage' and _usd_amount(o) and 0 < round(o * 100) < round(q * 100):
         cents = round(q * 100) - round(o * 100)
         return PR_MODEL_REFRESH_LINE % (_PR_REFRESH_ROUTE, PR_MODEL_REFRESH_SPLIT % ('%d.%02d' % divmod(cents, 100),
-                                                                                    '%.2f' % o), 'as overage')
+                                                                                    '%.2f' % o), PR_MODEL_REFRESH_METERED['overage'])
     return PR_MODEL_REFRESH_LINE % (_PR_REFRESH_ROUTE, '%.2f' % q, PR_MODEL_REFRESH_METERED[r['metered']])
 
 
@@ -6358,7 +7349,7 @@ def _pr_holds_rows(env, holds, names):
     # #4281: a group whose every rule has the profile's words names each rule after the bold label, as a single row
     # does ('**<n> checks, <ids> on <machine>** <name>; <name>'); a group with a rule that has none keeps the form above
     for group in _pr_groups(holds, lambda h: None if static or h.get('requirement') is not None or not h.get('id')
-                            else h['checked']):
+                            or h.get('basis_clause') else h['checked']):
         h = group[0]
         if len(group) == 1:
             out.append('| %s | %s%s |' % (_pr_rule(_pr_plain_label(names, h), h['name'], h.get('mapped', False)),
@@ -6487,10 +7478,10 @@ _PR_ENGINE = re.compile(r'[0-9a-f]{40}')
 
 
 def pr_engine_line(env):
-    """'Checked by Assure engine `<7 hex>`.' from the verdict's `engine.commit` (40 hex), else None."""
+    """'Assure engine `<7 hex>`.' from the verdict's `engine.commit` (40 hex), else None."""
     eng = env.get('engine') if isinstance(env, dict) else None
     c = eng.get('commit') if isinstance(eng, dict) else None
-    return 'Checked by Assure engine `%s`.' % c[:7] if isinstance(c, str) and _PR_ENGINE.fullmatch(c) else None
+    return 'Assure engine `%s`.' % c[:7] if isinstance(c, str) and _PR_ENGINE.fullmatch(c) else None
 
 
 def _pr_listed_unchecked(env, rd):
@@ -6536,7 +7527,7 @@ def _pr_sections(env, rd, repository=None, commit=None, requirements_file=None, 
                                                            else named(item)), words[kind]))
         out.append('')
     if rd['holds']:
-        out += ['### Still holds', '', '| Rule | What Assure checked |', '| --- | --- |']
+        out += ['### Still holds', '', '| Rule | What Assure read |', '| --- | --- |']
         out += _pr_holds_rows(env, rd['holds'][:MAX_ANNOTATIONS], names)
         out.append('')
         out += _limits_block(rd['holds'][:MAX_ANNOTATIONS])
@@ -6545,6 +7536,11 @@ def _pr_sections(env, rd, repository=None, commit=None, requirements_file=None, 
     # machine it could not read; a check they did not write as a rule stays in the proof tree, and with no rules
     # written so does one that needs nothing from anyone and has nothing to check (nothing declared, or Symbolia's gap)
     unchecked = _pr_listed_unchecked(env, rd)   # the same rows the templated status line counts (#5006)
+    undecided = [u for u in unchecked if u.get('cls') == NOT_DECIDED]      # UNREAD-SENTENCE-1: their own heading
+    unchecked = [u for u in unchecked if u.get('cls') != NOT_DECIDED]
+    if undecided:
+        out += ['### %s' % NOT_DECIDED_HEADING, '']
+        out += _pr_unchecked_lines(env, undecided, names) + ['']
     # issue #3221: a run that sent no requirements.md (`requirements: none`, or none named) chose to skip the checks
     # that depend on what the system is for; the comment says so once instead of asking on every row
     skipped = [u for u in unchecked if u['requirement'] is None and u.get('cls') == 'needs_intent'] \
@@ -6554,7 +7550,7 @@ def _pr_sections(env, rd, repository=None, commit=None, requirements_file=None, 
         out += ['### Not checked yet', '']
         if unchecked:
             out += _pr_unchecked_lines(env, unchecked, names) + ['']
-            if env.get('profile') == pg_nextsteps.PROFILE and any(
+            if env.get('profile') == pg_nextsteps.PROFILE and pg_nextsteps.declared_model_lines(env) and any(
                     u.get('cls') == 'needs_intent' and pg_nextsteps.DECLARATION_PATH in (u.get('words') or '')
                     for u in unchecked):          # remodel 37423 R1: where a committed declaration is read, once
                 out += [pg_nextsteps.COMMITTED_LINE, '']
@@ -6589,11 +7585,8 @@ def _pr_comment_markdown_body(envelope, commit=None, repository=None, tree=None,
     sentence per remaining rule for its reason class, "nothing for you to do" when the class is Symbolia's; only the
     rules the customer wrote when they wrote any, and never a check with nothing to check or only Symbolia's gap,
     issue #3150); then a
-    rule, the proof tree's line when `tree` carries a validated tree_url (`pr_tree_line`, issue #2651), and one
-    closing line (`_pr_closing`) under it. A free account whose once-only USD 1 is spent (`upgrade.notice`) reads one
-    line above that rule (`pr_spent_line`, its words only beside the Premium line); every free account reads
-    `premium_tree_line` above the rule, the comment's one upgrade link (issue #4576; the Director, 20 Oct 2026), after
-    one counted additional-checks line (#6332), and a requirement row the spent balance left unread says so on its "Not
+    rule, the proof tree's line when `tree` carries a validated tree_url (`pr_tree_line`, issue #2651),
+    the checked scope and the OpenPremise footer. A requirement row the spent balance left unread says so on its "Not
     checked yet" row (PR_SPENT_ROW). Issue #3221: each machine is named in the profile's words the first time it appears
     (`_PrMachines`); off the python-* profiles, rows sharing one reason are one line with a count (`_pr_holds_rows`,
     `_pr_unchecked_lines`), a list past MAX_PR_GROUP in <details>; a deviation lists its objects, most roles first
@@ -6606,9 +7599,12 @@ def _pr_comment_markdown_body(envelope, commit=None, repository=None, tree=None,
     env = envelope if isinstance(envelope, dict) else {}
     rd = pr_reading(env)
     names = _PrMachines(env)                   # issue #3221: each machine in words the first time it is named
-    header = credit_header(env)                # issue #6045: the used-up balance, first, with the one link
+    header = credit_header(env)
     out = [PR_COMMENT_MARKER] + ([header, ''] if header else []) + ['## %s' % _esc_line(pr_heading(rd, setup)), '']
+    out += pr_warning_lines(env)              # STORED-COMMENT-LINE-1: the stored-method warning, as the summary says it
     out += bridge_premise_lines(env)          # assure.adapter-bridge/v1: never a bridged reading without its premises
+    out += kernel_premise_lines(env)
+    out += django_token_action_lines(env)
     out += config_default_premise_lines(env)  # keep source env assumptions before the unread early return too
     if rd['unread']:                          # issue #3146: the lines it could not read, linked
         out += [_pr_unread_words(rd['unread'], lambda loc: _pr_where(loc, repository, commit)), '']
@@ -6647,7 +7643,7 @@ def _pr_comment_markdown_body(envelope, commit=None, repository=None, tree=None,
         out += [esc(rd['no_reading']), '']
 
     out += _pr_sections(env, rd, repository, commit, requirements_file, names, setup)
-    if pg_starter and env.get('profile') == pg_nextsteps.PROFILE:
+    if pg_starter and env.get('profile') == pg_nextsteps.PROFILE and pg_nextsteps.declared_model_lines(env):
         out += [pg_nextsteps.STARTER_LINE, '']
     covered = coverage_line(env) if rd['no_reading'] is None and not rd['unread'] else None
     if covered is not None:                      # issue #4230: the rows a coverage proposal could decide, read runs only
@@ -6668,27 +7664,9 @@ def _pr_footer(env, commit, tree, tree_bases, read=True, names=None, decided=Tru
     engine = pr_engine_line(env) if tree_url_ok(url, tree_bases) else None
     if engine is not None:
         out += [engine, '']
-    # the Director, 20 Oct 2026 (#4994): exactly one upgrade link per free comment, in the footer, none in a row. A free
-    # account's Premium proof-tree line (issue #4576) carries it; the spent line (14 Oct 2026) then says its words only
-    premium = premium_tree_line(env) if pr_tree_line(tree, tree_bases) is None else None
     case = premium_case_line(env, decided) if read else None
-    if header:          # issue #6045: the credit header carries the one link; no other upsell line in this comment
-        premium = case = None
-    if case is not None:
+    if case is not None and not header:
         out += [case, '']
-    spent = pr_spent_line(env) if not header else None     # the Director, 14 Oct 2026: the spent free balance
-    if spent is not None:
-        out += [_esc_line(PR_SPENT_WORDS) if premium is not None else spent, '']
-    if premium is not None:
-        out += [premium, '']
-    # #5649: an ending gift is already paid, so the Free promotion helpers leave it
-    # out. Keep its server renewal block on every footer path, including paid trees.
-    upgrade = env.get('upgrade')
-    if isinstance(upgrade, dict) and isinstance(upgrade.get('line'), str) \
-            and upgrade['line'].startswith(GIFT_LINE_PREFIX):
-        gift = _comment_upgrade_markdown(env)
-        if gift:
-            out += [gift, '']
     for x in plan:                               # issue #3219: the plan and checks lines (`footer_plan_lines`), each its
         out += [x, '']                           # own paragraph; fixed words, a checked id and numbers
     out.append('---')
@@ -6701,9 +7679,8 @@ def _pr_footer(env, commit, tree, tree_bases, read=True, names=None, decided=Tru
             status = pr_model_status_line(tree)   # issue #6240: the saved model's status, its own paragraph
             if status is not None:
                 out += [status, '']
-        refresh = pr_model_refresh_line(env)      # issue #6055: the saved model predates this code (Premium only)
-        if refresh is not None:
-            out += [refresh, '']
+        if pr_model_refresh_line(env) is not None:
+            out += ["This check's result stands. Your saved formal model predates this code.", '']
     if pr_building(env):                          # issue #1226: the formal model is on the way
         out += [PR_BUILDING_LINE, '']
     released_line = pr_formal_model_status_line(env)
@@ -6715,7 +7692,7 @@ def _pr_footer(env, commit, tree, tree_bases, read=True, names=None, decided=Tru
     model_line = pr_model_release_line(env)     # issue #3850: which release's remodel built the model read
     if model_line is not None:
         out += [model_line, '']
-    out.append('<sub>%s</sub>' % _pr_closing(env, commit, read=read, names=names))
+    out += ['', PR_OPENPREMISE_FOOTER, '', '<sub>%s</sub>' % _pr_closing(env, commit, read=read, names=names)]
     return out
 
 
@@ -6727,8 +7704,8 @@ PR_UNREAD_PROMISES = ('The requirements file was not read: this run was refused 
 # issue #2174 (the Director, 18 Oct 2026): the Action reads the repository-root requirements.md by default
 PR_NO_PROMISES = ('No requirements file was sent, so no promise is listed. Commit your promises as `requirements.md` at '
                   'the repository root; the Action reads it by default.')
-PR_REFUSED_TREE = ('Proof tree: none for this run. A proof tree comes with a verdict, on the Premium (USD 20 a month) '
-                   'and Pro (USD 200 a month) plans; this run was refused before a verdict.')
+# BILL-STRINGS-1 (REVIEW F8): true on every plan, including Free, whose verdicts carry no tree
+PR_REFUSED_TREE = 'Proof tree: none for this run, because it was refused before a verdict.'
 #: a promise line as serve/requirements.py `_parse` reads one: an optional list marker, an id holding a digit, an
 #: optional [scope] tag, a colon, the sentence. For listing only: the server alone decides a promise.
 _PR_PROMISE = re.compile(r'^\s*(?:[-*+]\s+|\d+[.)]\s+)?([A-Za-z][A-Za-z0-9_.-]{0,63})\s*(?:\[[^\]\n]*\])?\s*:\s*(\S.*?)\s*$')
@@ -6750,28 +7727,34 @@ def pr_refusal_markdown(failure, requirements_text=None, step=None, commit=None,
     """The one pull request comment for a refused run (a failure envelope): the marker; the heading; the refusal's
     outcome and reason; one next step (`step` when the Action has one, else `next_step`); each promise of the
     requirements text sent (`pr_promises`) reading `not established` with the refusal as its reason, or the line that
-    names the input to send one; the proof tree's line (none for this run); and the commit. A validated `upgrade`
-    line (`_comment_upgrade_markdown`) is the final conversion block, including a complete ending gift. Deterministic; every
+    names the input to send one; the proof tree's line (none for this run); the commit and the OpenPremise footer. Every
     customer-facing value is escaped with `esc`. With `reason=False`, the raw reason stays in the failure file while
     the comment retains the outcome and next step. A usable failure profile adds its profile/job owner line;
     an absent or unusable profile retains the unowned legacy output."""
     f = failure if isinstance(failure, dict) else {}
     outcome = f.get('outcome')
-    if _manual_tier_step(f, step):
-        step = next_step(f)  # Preserve the server's payment URL when only the Action's hint is old.
-    word = '`%s`' % outcome if isinstance(outcome, str) and _PR_OUTCOME.fullmatch(outcome) else esc(outcome)
-    header = credit_header(f)                      # issue #6045: the used-up check credit, first, with the one link
-    if header:
+    header = credit_header(f)
+    shown = 'spending_limit_reached' if outcome == 'overage_ceiling' else outcome
+    word = '`%s`' % shown if isinstance(shown, str) and _PR_OUTCOME.fullmatch(shown) else esc(shown)
+    reason_text = f.get('reason')
+    if header == PR_HEADER_KEYLESS:
+        step = 'Wait for the limit to reset or sign in at OpenPremise.'
+        reason_text = 'This check exceeds the limit for requests without a key.'
+    elif header:
         step = PR_HEADER_STEP
+        reason_text = 'The available verification credit is insufficient.'
+    elif outcome in ('overage_ceiling', 'allowance_exhausted'):
+        step = 'Review the account limits in OpenPremise.'
+        reason_text = 'The request exceeds an account spending limit.'
+    elif outcome == 'tier_required':
+        step = 'Review the available options in OpenPremise.'
+        reason_text = 'This check needs a different plan.'
     out = [PR_COMMENT_MARKER] + ([header, ''] if header else []) + ['## %s' % PR_REFUSED_HEADING, '',
-           'This run was refused (%s)%s' % (word, ': ' + esc(f.get('reason')) if reason else '.'), '',
+           'This run was refused (%s)%s' % (word, ': ' + esc(reason_text) if reason else '.'), '',
            '**Next step:** %s' % esc(step or next_step(f), step_cap(f, explicit=bool(step), text=step or next_step(f))), '']
     detail = f.get('detail') if isinstance(f.get('detail'), dict) else {}
     if identity_required_step(detail) is not None:
         out += _fault_lines(detail)
-    block = f.get('upgrade') if 'upgrade' in f else detail.get('upgrade')  # malformed top-level block wins (#4577)
-    upgrade = _comment_upgrade_markdown({'upgrade': block})
-    closing = pr_verify_more(f)
     if isinstance(detail.get('coverage'), dict):           # issue #4230: a shape no checker reads yet
         out += ['**Add coverage:** %s' % esc(coverage_words(detail['coverage'])), '']
     promises = pr_promises(requirements_text)
@@ -6787,20 +7770,9 @@ def pr_refusal_markdown(failure, requirements_text=None, step=None, commit=None,
     else:
         out += [PR_UNREAD_PROMISES if named else PR_NO_PROMISES, '']   # night read L1: named, refused before the read
     named = '`%s`' % commit[:7] if isinstance(commit, str) and _PR_COMMIT.fullmatch(commit) else 'not named'
-    out += ['---'] + ([] if header else [pr_refused_tree(f), '']) + [
+    out += ['---'] + ([] if header else [pr_refused_tree(f), '']) + [PR_OPENPREMISE_FOOTER, '',
         '<sub>Assure reached no verdict on this run. Commit %s.</sub>' % named]     # #6045: no second plan line
-    # #4577 + launch scope 12081: one payment-link line. A free refusal that carries its own upgrade line (price, the spent
-    # notice, the link) ends with it, after the closing sentence, in place of the closing's plain upgrade line.
-    if closing and upgrade:
-        closing = ['', PR_VERIFY_MORE, '', upgrade]
-    elif upgrade:                                  # the validated ending-gift block also belongs in the final footer
-        closing = ['', upgrade]
-    case = premium_case_line(f, decided=False)     # chief 4967: a refused run is never decided; the line sits
-    if case is not None:                           # above the closing, so the payment link stays the final line
-        closing = ['', case] + closing
-    if header:                                     # issue #6045: the header holds the one link; no closing upsell
-        closing = []
-    return pr_with_owner('\n'.join(out + closing) + '\n', pr_comment_owner(f.get('profile'), job))
+    return pr_with_owner('\n'.join(out) + '\n', pr_comment_owner(f.get('profile'), job))
 
 # ---------- readable-report-001 (the Director, 18 Oct 2026): the report leads the pull request comment ----------
 # "the readable ... comments written by agents on the PR to tell humans on the PR what it found, what's recorded". A
@@ -6808,7 +7780,7 @@ def pr_refusal_markdown(failure, requirements_text=None, step=None, commit=None,
 # folded; then the template trace line, never model text. The shared comment footer retains the free account's
 # one Premium payment link. Everything else in the comment is unchanged.
 PR_REPORT_FOLD = '<details><summary>The full report</summary>'
-PR_TRACE_LINE = 'Everything Assure checked is in the trace: the verdict file `%s` of this run, check `%s`.'
+PR_TRACE_LINE = 'Open verdict file `%s` for the evidence from run `%s`.'
 DEFAULT_VERDICT_FILE = 'assure-verdict.json'
 _TRACE_FILE = re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]{0,127}')
 _TRACE_CHECK = re.compile(r'[0-9a-f]{32}')
@@ -6853,7 +7825,7 @@ def report_status_lines(envelope):
     env = envelope if isinstance(envelope, dict) else {}
     rd = pr_reading(env)
     kinds = {k: w for k, w, _ in PR_OTHER_KINDS}
-    out = ['- **%s** %s%s.' % (esc(i['label']), PR_STATUS_WORDS['broken'],
+    out = ['- **%s** %s%s.' % (esc(i['label']), label(i['conditional_grade']) if 'conditional_grade' in i else PR_STATUS_WORDS['broken'],
                                BASIS_JOIN + esc(i['basis_clause']) if i.get('basis_clause') else '')
            for i in rd['broken'][:MAX_ANNOTATIONS]]
     out += ['- **%s** %s.' % (esc(i['label']), PR_STATUS_WORDS['deviates']) for i, _ in rd['deviations'][:MAX_ANNOTATIONS]]
@@ -6870,7 +7842,7 @@ def report_status_lines(envelope):
 def pr_with_report(body, record, envelope, verdict_file=None):
     """The comment `body` (`pr_comment_markdown`) with a written report under its heading: the report's first
     paragraph, then folded: each rule's status from the verdict (`report_status_lines`) and the full report; then the
-    trace line. The shared footer retains the one payment link. A legacy body's existing top tree line stays before
+    trace line. The shared footer retains the one payment link. A legacy body's existing top upgrade line stays before
     the report. `body` itself for any record that is not written."""
     paras = report_paragraphs(record)
     if not paras:
@@ -6878,7 +7850,7 @@ def pr_with_report(body, record, envelope, verdict_file=None):
     lines = body.split('\n')
     # under the heading: line 3 of a plain body, two lines further when a credit header (#6045) leads it
     at = next((i + 2 for i, line in enumerate(lines) if line.startswith('## ')), 3)
-    top = premium_tree_line(envelope)              # preserve placement when given a legacy body with a top tree line
+    top = free_upgrade_line(envelope)              # preserve placement when given a legacy body with a top upgrade line
     if top is not None and lines[at:at + 2] == [top, '']:
         at += 2
     block = [paras[0], '', PR_REPORT_FOLD, ''] + report_status_lines(envelope) + ['', '\n\n'.join(paras), '',
@@ -6936,8 +7908,11 @@ def release_transitions(previous, rows):
 
 
 def _release_states_line(rows, tag, commit):
+    # S2-1: the record's three words cannot carry an assumed grade, so a row that holds on one is not recorded, and the
+    # next release compares it with nothing (as a new promise), never as a plain holds
     states = {r['id']: r.get('state') for r in rows
-              if _release_safe(r.get('id'), _RELEASE_ID) and r.get('state') in _RELEASE_STATE_WORDS}
+              if _release_safe(r.get('id'), _RELEASE_ID) and r.get('state') in _RELEASE_STATE_WORDS
+              and not (r.get('state') == 'holds' and assumed_grades(r))}
     doc = {'commit': commit if isinstance(commit, str) and _PR_COMMIT.fullmatch(commit) else None,
            'tag': tag if _release_safe(tag, _RELEASE_TAG) else None, 'states': states}
     return '<!-- assure:release-states %s -->' % json.dumps(doc, sort_keys=True, separators=(',', ':'))
@@ -6980,19 +7955,28 @@ def release_report_markdown(envelope, tag, repository=None, commit=None, previou
     not established); the comparison with the previous release ({tag, states}) when there is one, else
     RELEASE_NO_PREVIOUS (a failed read instead names RELEASE_PREVIOUS_UNREAD); Fixed since and Newly broken since
     (`release_transitions`); Broken (`pr_reading`'s broken
-    rules, each with where and its fix); Holds; Not established (the comment's plain reason); the states line; the end
-    marker. Deterministic: closed templates over the envelope's own words, each escaped with `esc`."""
+    rules, each with where and its fix, and a disproof on an assumed grade with what it assumed beneath it); Holds; each
+    group of promises that hold on an assumed grade, headed by its grades in the tree's words, each promise with its
+    assumptions beneath it (S2-1: counted there and never as a hold; a fixed one reads "broken → <its grades>", its
+    assumptions under its group; SERIES 2 mend 2, rule 2: `assumption_lines`, in the words of the summary's "Named
+    assumptions"); Not established (the comment's plain reason); the states line; the end marker. Deterministic: closed
+    templates over the envelope's own words, each escaped with `esc` (an assumption line as the summary escapes it)."""
     env = envelope if isinstance(envelope, dict) else {}
     rows = requirement_rows(env) or []
     by = {r.get('id'): r for r in rows}
     shown_tag = esc(tag) if isinstance(tag, str) and tag else 'this release'
     out = [RELEASE_MARKER, '## Assure release report: %s' % shown_tag, '']
-    n_hold = sum(1 for r in rows if r.get('state') == 'holds')
+    # S2-1: a promise that holds on an assumed grade is counted and listed under its grades in the tree's words
+    # (`_held_on_assumed`, `grades_words`), as the Disproofs below name an assumed disproof's, never as a hold
+    n_hold = sum(1 for r in rows if r.get('state') == 'holds' and not assumed_grades(r))
+    assumed = _held_on_assumed(rows)
+    n_assumed = sum(len(held) for _, held in assumed)
     n_broken = sum(1 for r in rows if r.get('state') == 'disproven')
     if rows:
-        out += ['requirements.md: %s. Decided %d: %d %s, %d broken. Not established %d.' % (
-            _plural(len(rows), 'promise', 'promises'), n_hold + n_broken, n_hold, 'holds' if n_hold == 1 else 'hold',
-            n_broken, len(rows) - n_hold - n_broken), '']
+        out += ['requirements.md: %s. Decided %d: %d %s%s, %d broken. Not established %d.' % (
+            _plural(len(rows), 'promise', 'promises'), n_hold + n_assumed + n_broken, n_hold,
+            'holds' if n_hold == 1 else 'hold', ''.join(', %d %s' % (len(held), grades_words(g)) for g, held in assumed),
+            n_broken, len(rows) - n_hold - n_assumed - n_broken), '']
     else:
         out += [PR_NO_PROMISES, '']
 
@@ -7013,7 +7997,8 @@ def release_report_markdown(envelope, tag, repository=None, commit=None, previou
         out += ['Compared with %s: %d fixed, %d newly broken.' % (ptag, len(fixed), len(newly)), '']
         if fixed:
             out += ['### Fixed since %s' % ptag, '']
-            out += _kept_with_limits([('- %s: broken → holds' % rule(rid), _limit_lines(_limits_members(
+            out += _kept_with_limits([('- %s: broken → %s' % (rule(rid), grades_words(assumed_grades(by[rid])) or 'holds'),
+                                       _limit_lines(_limits_members(
                 _basis_accounting_rows(env, by[rid]))) + _held_lines(_held_of(_basis_accounting_rows(env, by[rid]))))
                 for rid in fixed], MAX_ANNOTATIONS)[0] + ['']
         if newly:
@@ -7024,9 +8009,11 @@ def release_report_markdown(envelope, tag, repository=None, commit=None, previou
     if rd['no_reading'] is not None:
         out += [esc(rd['no_reading']), '']
     if rd['broken']:
-        out += ['### Broken', '']
+        out += ['### Disproofs' if any('conditional_grade' in item for item in rd['broken']) else '### Broken', '']
         for item in rd['broken'][:MAX_ANNOTATIONS]:
             line = '- %s' % _pr_rule(item['label'], item['name'])
+            if 'conditional_grade' in item:
+                line += ' — ' + label(item['conditional_grade'])
             where = ', '.join(_pr_where(x, repository, commit) for x in item['locators'])
             clause = item.get('basis_clause')
             if item['what']:
@@ -7038,21 +8025,31 @@ def release_report_markdown(envelope, tag, repository=None, commit=None, previou
             if item['fix']:
                 line += ' **Fix:** %s' % esc(item['fix'])
             out.append(line)
+            # rule 2 (SERIES 2 mend 2): a disproof on an assumed grade lists what it assumed, as the summary's "Named
+            # assumptions" say it (`assumption_lines` over its requirement row, else its reading: pr_reading)
+            out += ['  - ' + _esc_line(x) for x in item.get('assumes') or ()]
         out.append('')
-    holds = [r for r in rows if r.get('state') == 'holds']
+    holds = [r for r in rows if r.get('state') == 'holds' and not assumed_grades(r)]
     if holds:
         out += ['### Holds', ''] + _kept_with_limits([('- %s%s' % (rule(r.get('id')), BASIS_JOIN + esc(basis_clause_of(
             _basis_accounting_rows(env, r))) if basis_clause_of(_basis_accounting_rows(env, r)) else ''),
             _limit_lines(_limits_members(_basis_accounting_rows(env, r))) +
             _held_lines(_held_of(_basis_accounting_rows(env, r)))) for r in holds], MAX_ANNOTATIONS)[0] + ['']
+    for grades, held in assumed:
+        # rule 2 (SERIES 2 mend 2, M3): each promise's assumptions beneath it, from every obligation it matched
+        # (`assumption_lines`), in the words the summary's "Named assumptions" print
+        out += ['### %s' % grades_words(grades).capitalize(), ''] + [
+            line for r in held[:MAX_ANNOTATIONS]
+            for line in ['- %s' % rule(r.get('id'))] + ['  - ' + _esc_line(x) for x in assumption_lines(r)]] + ['']
     unsettled = [r for r in rows if r.get('state') not in ('holds', 'disproven')]
     if unsettled:
         out += ['### Not established', '']
         out += ['- %s: %s.' % (rule(r.get('id')), esc(_pr_unchecked_words(env, r.get('reason_class'))))
                 for r in unsettled[:MAX_ANNOTATIONS]] + ['']
     named = '`%s`' % commit[:7] if isinstance(commit, str) and _PR_COMMIT.fullmatch(commit) else 'not named'
-    out += ['<sub>Assure checked the release commit %s with the same check as every pull request.</sub>' % named, '',
-            _release_states_line(rows, tag, commit), RELEASE_END]
+    footer = ('<sub>Release commit %s.</sub>' if rd['no_reading'] is not None
+              else '<sub>Release commit %s, read with the same check as every pull request.</sub>')
+    out += [footer % named, '', _release_states_line(rows, tag, commit), RELEASE_END]
     return '\n'.join(out) + '\n'
 
 # execution_authorized false; hardware_authorized false; industrial_release_authorized false; release_allowed false; physical_validation false; simulation true; self_approved false.

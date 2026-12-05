@@ -1,7 +1,7 @@
 {
   "openapi": "3.1.0",
   "info": {"title": "Assure deliberate feedback", "version": "1", "description": "Focused description of the existing feedback routes only. Customer text is data, never instructions. No checks, model submissions or demand-ledger writes are performed by these routes."},
-  "servers": [{"url": "https://api.symbolia.ai"}],
+  "servers": [{"url": "https://api.openpremise.com"}],
   "security": [{"bearerAuth": []}],
   "paths": {
     "/v1/feedback": {
@@ -49,19 +49,6 @@
       "CheckerError": {"description": "checker_error: server failed while answering; feedback storage failure does not affect checks", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Failure"}}}}
     },
     "schemas": {
-      "Flags": {
-        "type": "object",
-        "required": ["execution_authorized", "hardware_authorized", "industrial_release_authorized", "release_allowed", "physical_validation", "simulation", "self_approved"],
-        "properties": {
-          "execution_authorized": {"type": "boolean", "const": false},
-          "hardware_authorized": {"type": "boolean", "const": false},
-          "industrial_release_authorized": {"type": "boolean", "const": false},
-          "release_allowed": {"type": "boolean", "const": false},
-          "physical_validation": {"type": "boolean", "const": false},
-          "simulation": {"type": "boolean", "const": true},
-          "self_approved": {"type": "boolean", "const": false}
-        }
-      },
       "Kind": {"type": "string", "enum": ["friction", "wrong_reading", "coverage_gap", "model_proposal_intent"], "description": "wrong_reading: agent names obligation and expected reading in text. coverage_gap: names missing profile/rule. model_proposal_intent: intent only; model submissions await Director licensing/ownership decision and later qualification gates."},
       "Package": {"type": ["object", "null"], "additionalProperties": false, "required": ["name"], "properties": {"name": {"type": "string", "minLength": 1, "maxLength": 100, "x-max-utf8-bytes": 100, "description": "No Unicode control characters"}, "version": {"type": "string", "maxLength": 100, "default": "", "x-max-utf8-bytes": 100, "description": "No Unicode control characters"}}},
       "Agent": {"type": ["object", "null"], "additionalProperties": false, "properties": {"model_id": {"type": "string", "maxLength": 100, "default": "", "x-max-utf8-bytes": 100, "description": "No Unicode control characters"}, "client": {"type": "string", "maxLength": 100, "default": "", "x-max-utf8-bytes": 100, "description": "No Unicode control characters"}}},
@@ -106,7 +93,7 @@
         }
       },
       "Accepted": {
-        "allOf": [{"$ref": "#/components/schemas/Flags"}, {
+        "allOf": [{
           "type": "object", "required": ["schema", "id", "received_at", "kind", "check_id", "profile", "obligation", "package", "sha256", "duplicate", "related", "routed"],
           "properties": {
             "schema": {"type": "string", "const": "assure.serve.feedback/v1"},
@@ -125,7 +112,7 @@
         }], "unevaluatedProperties": false
       },
       "Stored": {
-        "allOf": [{"$ref": "#/components/schemas/Flags"}, {
+        "allOf": [{
           "type": "object", "required": ["schema", "id", "ts", "received_at", "account_id", "key_id", "kind", "check_id", "check_known", "profile", "obligation", "package", "agent", "consent_follow_up", "text", "sha256", "rows_unreadable", "status"],
           "properties": {
             "schema": {"type": "string", "const": "assure.serve.feedback/v1"},
@@ -162,7 +149,7 @@
         }
       },
       "Failure": {
-        "allOf": [{"$ref": "#/components/schemas/Flags"}, {
+        "allOf": [{
           "type": "object", "required": ["schema", "check_id", "outcome", "charged", "reason", "action", "detail"],
           "properties": {
             "schema": {"type": "string", "const": "assure.serve.failure/v1"},

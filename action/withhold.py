@@ -55,6 +55,9 @@ grammars reach whose lines cannot be withheld one way for both, and for a file o
 would change either grammar's reading. Continuation follows raw/declaration.json `major` (the declared derive) and
 the sidecar's server version (the intent-free derive); when they disagree about which side of 16 the server is on and a
 pg_hba.conf-grammar line ends in a backslash, the upload is refused as `bad_input` (serve/faithful.py `continuation`).
+Where lines continue, a pg_hba.conf-grammar line ending in a backslash followed by blanks or tabs is refused as
+`bad_input` before anything is withheld (serve/faithful.py `check_continuation`): the server reads only the last byte,
+and this pass would strip the blanks and join the line with the next.
 
 The frozen collector's whole-line marker (refutation 003, B6; refutation 004, WH-2). collect_pg.py writes
 `# [collect_pg: line withheld, ...]` in place of a whole line it cannot keep, and the checker skips it as a comment. In
@@ -107,7 +110,7 @@ from __future__ import annotations
 import json
 import re
 
-from serve.bundle import parse_json
+from serve.bundle import MAX_NAME, parse_json
 from serve.faithful import (DECLARATION, HBA_TYPES, INCLUDES, REDACTED_LINE, SIDECAR, SNAPSHOT, TOP,  # noqa: F401
                             WITHHELD_VALUE, _conf_value, _derive_lines, _directives, _hba_logical, _hba_tokens, _reach,
                             _resolve, conf_reading, continuation, grammars, setting_locations)
@@ -129,6 +132,45 @@ COUNT_KEYS = ('comments', 'lines', 'literals', 'expressions', 'not_observed')
 # serve-013: `withhold_files` adds `files`, the number of files the pass covered (configuration files read with a
 # grammar, and the JSON files whose SQL expressions it reads); 0 for a bundle whose profile names no PostgreSQL input
 FILES_KEY = 'files'
+
+EXPRESS_PROFILE = 'typescript-express-declared-model'
+EXPRESS_REPOSITORY_PREFIX = 'raw/repository/'
+EXPRESS_SOURCE_SUFFIXES = ('.js', '.jsx', '.ts', '.tsx', '.mjs', '.cjs', '.mts', '.cts')
+EXPRESS_PACKAGE_FILES = frozenset(('package.json', 'package-lock.json'))
+_EXPRESS_CHECKED = 'express_checked'
+_EXPRESS_PATH = re.compile(r'[A-Za-z0-9_-][A-Za-z0-9_.-]*(?:/[A-Za-z0-9_-][A-Za-z0-9_.-]*){0,10}\Z')
+# Configuration secrets stay outside the submitted source snapshot.
+_EXPRESS_DENIED_FRAGMENTS = ('.env', 'credential')
+_EXPRESS_EXCLUDED_DIRS = frozenset((
+    'node_modules', 'bower_components', 'dist', 'build', 'out', 'coverage', 'vendor', 'vendored', 'testdata',
+    '__pycache__', 'venv', 'virtualenv', 'env', 'site-packages', 'dist-packages', 'certs', 'certificates',
+    'secrets', 'keys', 'credential',
+))
+_EXPRESS_EXCLUDED_STEMS = frozenset((
+    'key', 'keys', 'private-key', 'private_key', 'secret', 'secrets', 'token', 'tokens', 'credential',
+))
+_EXPRESS_SECRET_MARK = re.compile(
+    r'-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----'
+    r'|\b(?:AKIA|ASIA)[0-9A-Z]{16}\b'
+    r'|\b(?:gh[pousr]_|github_pat_|npm_|sk_live_)[A-Za-z0-9_-]{20,}\b'
+    r'|\bxox[baprs]-[A-Za-z0-9-]{20,}\b',
+)
+_EXPRESS_SECRET_FIELD = (
+    r'(?:api[_-]?key|(?:access|auth|refresh)[_-]?token|client[_-]?secret|_authToken'
+    r'|(?:session|signing|jwt|cookie|private)[_-]?(?:key|secret)|password|passwd|secret|authorization)'
+)
+_EXPRESS_SECRET_NAME = re.compile(_EXPRESS_SECRET_FIELD, re.IGNORECASE)
+_EXPRESS_SECRET_LITERAL = re.compile(
+    r'\b' + _EXPRESS_SECRET_FIELD + r'["\x27]?\s*[:=]\s*["\x27\x60][^"\x27\x60\r\n]+["\x27\x60]',
+    re.IGNORECASE,
+)
+_EXPRESS_URL = re.compile(r'(?:\b[A-Za-z][A-Za-z0-9+.-]*:)?//[^\s"\x27\x60<>\\]+')
+_EXPRESS_SECRET_QUERY = re.compile(
+    r'(?:[?&]|&amp;)(?:token|authorization|auth|(?:access|auth|refresh)[_-]?token|api[_-]?key|key|secret|password|passwd'
+    r'|credential|signature|sig|x-(?:amz|goog)-(?:credential|signature|security-token))=',
+    re.IGNORECASE,
+)
+
 
 
 class _Unsafe(Exception):
@@ -587,6 +629,107 @@ def bucket_mark(name, literals, counts):
     return literals.mark("exact:'%s'" % name.replace("'", "''"))[1:-1]
 
 
+
+def express_path_allowed(rel):
+    """A checkout-relative path eligible for the Express input and detection passes."""
+    if not isinstance(rel, str) or len(EXPRESS_REPOSITORY_PREFIX) + len(rel) > MAX_NAME:
+        return False
+    if not _EXPRESS_PATH.fullmatch(rel):
+        return False
+    return javascript_path_allowed(rel)
+
+
+def javascript_path_allowed(rel):
+    lower = rel.lower()
+    parts = lower.split('/')
+    return (
+        not any(term in '/' + lower for term in _EXPRESS_DENIED_FRAGMENTS)
+        and not _EXPRESS_EXCLUDED_DIRS.intersection(parts[:-1])
+        and parts[-1].rsplit('.', 1)[0] not in _EXPRESS_EXCLUDED_STEMS
+        and not _EXPRESS_SECRET_MARK.search(rel)
+    )
+
+
+def express_inventory_omission(rel):
+    """Whether screening a tracked name would hide source or package input from the Express reader."""
+    candidate = rel.endswith(EXPRESS_SOURCE_SUFFIXES) or rel.rsplit('/', 1)[-1] in EXPRESS_PACKAGE_FILES
+    return candidate and not express_path_allowed(rel)
+
+
+def express_repository_kind(rel):
+    """The Express snapshot's selected files, after the checkout path rails."""
+    if not express_path_allowed(rel):
+        return None
+    if rel.endswith(EXPRESS_SOURCE_SUFFIXES):
+        return 'source'
+    if rel.rsplit('/', 1)[-1] in EXPRESS_PACKAGE_FILES:
+        return 'package'
+
+
+def _express_credential_text(text):
+    if _EXPRESS_SECRET_MARK.search(text):
+        return True
+    for match in _EXPRESS_URL.finditer(text):
+        tail = match.group().split('//', 1)[1]
+        authority = re.split(r'[/#?]', tail, maxsplit=1)[0]
+        if '@' in authority or _EXPRESS_SECRET_QUERY.search(tail):
+            return True
+    return False
+
+
+def _express_json_credentials(doc):
+    """Read decoded strings and sensitive field names even when JSON uses escapes."""
+    todo = [doc]
+    while todo:
+        item = todo.pop()
+        if isinstance(item, str):
+            if _express_credential_text(item):
+                return True
+        elif isinstance(item, list):
+            todo.extend(item)
+        elif isinstance(item, dict):
+            if any(isinstance(value, str) and value and _EXPRESS_SECRET_NAME.fullmatch(key)
+                   for key, value in item.items()):
+                return True
+            todo.extend(item)
+            todo.extend(item.values())
+    return False
+
+
+def check_express_file(name, data, kind_of=express_repository_kind):
+    """Refuse disallowed paths and recognizable credential material before any upload."""
+    kind = None
+    if name.startswith(EXPRESS_REPOSITORY_PREFIX):
+        kind = kind_of(name[len(EXPRESS_REPOSITORY_PREFIX):])
+        if kind is None and name != EXPRESS_REPOSITORY_PREFIX + 'declaration.json':
+            raise Refusal('bad_input', 'the Express input contains a repository path outside the allowed file set')
+    elif (name not in (DECLARATION, 'raw/REPOSITORY.json')
+          and not (kind_of is not express_repository_kind and name == 'raw/NEXTJS-ROOTS.json')):
+        raise Refusal('bad_input', 'the Express input contains a file outside the allowed file set')
+    try:
+        text = bytes(data).decode('utf-8')
+    except UnicodeDecodeError:
+        raise Refusal('bad_input', 'the Express input is not UTF-8', path=name) from None
+    credential = _express_credential_text(text) or bool(_EXPRESS_SECRET_LITERAL.search(text))
+    if kind != 'source':
+        try:
+            doc = parse_json(data)
+        except Refusal as error:
+            raise Refusal(error.outcome, 'the Express metadata could not be read as bounded JSON', path=name) from None
+        credential = credential or _express_json_credentials(doc)
+        if not isinstance(doc, dict):
+            raise Refusal('bad_input', 'the Express metadata must be a JSON object', path=name)
+        if name == 'raw/REPOSITORY.json' and isinstance(doc.get('files'), list):
+            for row in doc['files']:
+                if isinstance(row, dict) and isinstance(row.get('path'), str):
+                    rel = row['path']
+                    if kind_of(rel) is None and rel != 'declaration.json':
+                        raise Refusal('bad_input', 'the Express manifest names a path outside the allowed file set')
+    if credential:
+        raise Refusal('bad_input', 'possible embedded credential material in the Express input. Remove it before '
+                      'retrying', path=name)
+
+
 # ---------- the pass ----------
 def covers(profile):
     """True when the profile's input allow-list (a loaded row, or the client's allow-list from the API listing: both
@@ -614,7 +757,7 @@ def withhold_files(files, covered=True, literals=None):
         return new, counts
     faithful.check(new, as_collected=True)
     counts['not_observed'] = len(faithful.markers.scan(new))   # RF-28 markers: kept byte for byte, never a comment
-    cont = continuation(new)
+    cont = faithful.check_continuation(new)     # a backslash then blanks: refused before anything is withheld
     reach = _reach(new, cont)
     read = grammars(new, cont)
     counts[FILES_KEY] = len(read) + sum(1 for n in (SNAPSHOT, DECLARATION) if n in new)   # serve-013: files covered
@@ -637,6 +780,14 @@ def apply(collected, profile=None):
     refutation 005, WH-4); then `withhold_files` runs the count, reason and location checks and the pass. `profile` is
     the allow-list the bundle was read under; the pass and the binding apply only when it `covers` PostgreSQL inputs
     (serve-013). None keeps the pass on, as before."""
+    from action import nextjs_collect
+    if getattr(profile, 'id', None) in (EXPRESS_PROFILE, nextjs_collect.PROFILE):
+        kind = nextjs_collect.repository_kind if profile.id == nextjs_collect.PROFILE else express_repository_kind
+        for name, data in collected.files.items():
+            check_express_file(name, data, kind)
+        collected.literals = None
+        collected.withheld = dict(empty_counts(), **{FILES_KEY: 0, _EXPRESS_CHECKED: len(collected.files)})
+        return collected
     covered = True if profile is None else covers(profile)
     if covered:
         faithful.check_binding(collected.files, (collected.records or {}).get(faithful.MANIFEST))
@@ -669,6 +820,10 @@ def describe(counts):
     response heads carry no configuration comments or SQL literals) says so rather than counting zero of each; counts
     recorded before `files` existed read as before."""
     c = dict(empty_counts(), **(counts or {}))
+    if _EXPRESS_CHECKED in c:
+        return ('The runner screened %s for prohibited paths and recognized credential material. '
+                'The accepted input bytes were kept as written.'
+                % _n(c[_EXPRESS_CHECKED], 'Express input file', 'Express input files'))
     if (counts or {}).get(FILES_KEY) == 0 and not any(c[k] for k in COUNT_KEYS):
         return ('Withheld in the runner before anything was sent: nothing to withhold — the withholding pass covers '
                 'PostgreSQL configuration and pg_hba files and the SQL literals in the catalog snapshot and the '

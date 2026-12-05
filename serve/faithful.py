@@ -21,6 +21,17 @@ Three things live here, shared by the Action (action/withhold.py) and the hosted
    line and two sources that disagree: the two checkers would join that line differently, and nothing is guessed.
    Otherwise the first present source decides (declaration, then server.major, then server_version_num); with none, the
    line continues (which withholds more).
+   The server continues a line only when its last byte, once the line end is cut, is a backslash; the Action's
+   withholding pass and the earlier reader strip trailing blanks first. So where lines continue (major 16 and later, or
+   no major given), a line of a file read with pg_hba.conf grammar whose text ends in a backslash followed by one or
+   more blanks or tabs (any trailing whitespace Python's str.rstrip removes) is refused as `bad_input`, naming the file
+   and the line (`check_continuation`): the server and Assure's reader would join it differently, and nothing is
+   guessed. A line whose last byte is the backslash joins as the server joins it, and is read. The line is read before
+   its carriage-return run is cut, part by part as the reader's str.splitlines splits it, so a backslash before two or
+   more carriage returns, or before another line-break character inside the line, is refused too; only files reached
+   with continuation on are read. A backslash followed only by spaces or tabs on a line the reader reads whole is
+   `continuation_blank`; every other such line is `continuation_split`. On the API road (comments already withheld), a withheld comment ending in a
+   backslash with a line below it is refused as well: an earlier Action may have dropped the blank the server read.
 
 3. `check(files)`: the frozen collector writes one whole-line marker, `# [collect_pg: line withheld, ...]`, in place of
    a line it cannot keep. It begins with `#`, so derive reads it as a comment: a rule or setting behind it would read
@@ -332,6 +343,98 @@ def _continued_line(files):
             if any(part.rstrip().endswith('\\') for part in (body.splitlines() or [body])):
                 return name, number
     return None
+
+
+CONTINUATION_BLANK = ("line %d of %s ends in a backslash followed by spaces or tabs; PostgreSQL does not continue such "
+                      "a line and Assure's reader would, so the file is not read; nothing is guessed. Where that "
+                      "backslash is inside a comment, a whole comment line or a # comment after a rule, removing every "
+                      "space, tab and backslash at the end of that line leaves your server's reading of the file "
+                      "unchanged.")
+CONTINUATION_SPLIT = ("line %d of %s has a backslash before a carriage-return run, a line-break character or other "
+                      "trailing whitespace; PostgreSQL and Assure's reader split or continue this line differently, so "
+                      "the file is not read; nothing is guessed.")
+CONTINUATION_WITHHELD = ("line %d of %s is a withheld comment ending in a backslash with a line below it; from the "
+                         "withheld file Assure cannot tell whether your server continues that line, so the file is not "
+                         "read, and the same upload is refused again; nothing is guessed. An earlier Action wrote such "
+                         "lines; collect the file again with the current Action. Or send this access file through the "
+                         "API with its bytes as they are: the comment's text then reaches Assure unwithheld.")
+
+
+def _hba_like(files):
+    """The names, present in `files`, of the files read with pg_hba.conf grammar (pg_hba.conf, pg_ident.conf, their
+    includes and @file lists) as derive reaches them with continuation on, sorted."""
+    return sorted(name for name, kinds in _reach(files, True).items()
+                  if kinds & {'hba', 'ident', 'plain'} and name in files)
+
+
+def _raw_lines(data):
+    """The physical lines (PostgreSQL's numbering: lines end at '\\n'), each with its trailing '\\r' run kept."""
+    parts = bytes(data).split(b'\n')
+    if parts and not parts[-1]:
+        parts.pop()
+    return [p.decode('utf-8', 'surrogateescape') for p in parts]
+
+
+def blank_after_backslash(files):
+    """(name, line, kind) of the first physical line, in a file read with pg_hba.conf grammar (`_hba_like`), that the
+    server and the reader would continue differently (kind: `_hit_kind`); None when there is none. The server cuts the line's '\\r' run and
+    continues it when its last character is then a backslash. The reader (derive.py, and the withholding pass) splits
+    the text with str.splitlines and continues a part whose text, trailing whitespace stripped, ends in a backslash.
+    So the line is read before its '\\r' run is cut, part by part as the reader splits it (as `_continued_line` walks
+    them): a part before the last that ends in a backslash continues where the server does not (a '\\r' run of two or
+    more, or another line-break character inside the line), and so does a last part that ends in a backslash once its
+    trailing whitespace is stripped, when the line, its '\\r' run cut, does not end in one."""
+    for name in _hba_like(files):
+        for number, raw in enumerate(_raw_lines(files[name]), 1):
+            parts = raw.splitlines() or [raw]
+            if any(part.rstrip().endswith('\\') for part in parts[:-1]) or (
+                    parts[-1].rstrip().endswith('\\') and not raw.rstrip('\r').endswith('\\')):
+                return name, number, _hit_kind(raw, parts)
+    return None
+
+
+def _hit_kind(raw, parts):
+    """'continuation_blank' for the plain hit: the reader reads the line whole, and only ASCII spaces or tabs stand
+    between its backslash and its end (its '\\r' run cut); 'continuation_split' for every other hit (a '\\r' run of
+    two or more, a line-break character inside the line, or other trailing whitespace)."""
+    body = raw.rstrip('\r')
+    if len(parts) == 1 and not body.endswith('\\') and body.rstrip(' \t').endswith('\\'):
+        return 'continuation_blank'
+    return 'continuation_split'
+
+
+def withheld_backslash(files):
+    """(name, line) of the first physical line, in a file read with pg_hba.conf grammar, that holds the withheld-comment
+    marker (WITHHELD_COMMENT, as action/withhold.py writes it), ends in a backslash, and has a further line below it;
+    None when there is none. An earlier Action wrote such a comment as continued where the server may not have read it
+    so: it dropped the spaces or tabs after the backslash."""
+    for name in _hba_like(files):
+        bodies = _bodies(files[name])
+        for number, body in enumerate(bodies[:-1], 1):
+            if WITHHELD_COMMENT in body and body.rstrip().endswith('\\'):
+                return name, number
+    return None
+
+
+def check_continuation(files, *, withheld=False):
+    """Whether a pg_hba.conf line ending in a backslash continues (`continuation`). Where lines continue, `bad_input`
+    for a line the server and the reader would continue differently (`blank_after_backslash`), and, for an upload whose
+    comments were withheld (`withheld`: the API road), for a withheld comment ending in a backslash with a line below it
+    (`withheld_backslash`; module docstring, item 2)."""
+    cont = continuation(files)
+    if cont:
+        hit = blank_after_backslash(files)
+        if hit is not None:
+            name, line, kind = hit
+            words = CONTINUATION_BLANK if kind == 'continuation_blank' else CONTINUATION_SPLIT
+            raise Refusal('bad_input', words % (line, name), path=name, line=line,
+                          malformation=malformation(kind, file=name, line=line))
+        hit = withheld_backslash(files) if withheld else None
+        if hit is not None:
+            name, line = hit
+            raise Refusal('bad_input', CONTINUATION_WITHHELD % (line, name), path=name, line=line,
+                          malformation=malformation('continuation_withheld', file=name, line=line))
+    return cont
 
 
 def continuation(files):
@@ -664,6 +767,7 @@ def check(files, *, as_collected=False):
     still run as defence in depth, but no file holds the earlier marker (a mix is refused above), so none of them holds a
     file and none fires: an RF-28 marker identifies itself and reads as not observed."""
     check_generation(files)
+    check_continuation(files, withheld=not as_collected)   # a continuation the readers differ on
     held = held_files(files)
     if not held:
         return

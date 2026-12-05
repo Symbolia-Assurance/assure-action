@@ -7,7 +7,7 @@
   },
   "servers": [
     {
-      "url": "https://api.symbolia.ai"
+      "url": "https://api.openpremise.com"
     }
   ],
   "security": [
@@ -123,53 +123,8 @@
       }
     },
     "schemas": {
-      "Flags": {
-        "type": "object",
-        "required": [
-          "execution_authorized",
-          "hardware_authorized",
-          "industrial_release_authorized",
-          "release_allowed",
-          "physical_validation",
-          "simulation",
-          "self_approved"
-        ],
-        "properties": {
-          "execution_authorized": {
-            "type": "boolean",
-            "const": false
-          },
-          "hardware_authorized": {
-            "type": "boolean",
-            "const": false
-          },
-          "industrial_release_authorized": {
-            "type": "boolean",
-            "const": false
-          },
-          "release_allowed": {
-            "type": "boolean",
-            "const": false
-          },
-          "physical_validation": {
-            "type": "boolean",
-            "const": false
-          },
-          "simulation": {
-            "type": "boolean",
-            "const": true
-          },
-          "self_approved": {
-            "type": "boolean",
-            "const": false
-          }
-        }
-      },
       "Rotated": {
         "allOf": [
-          {
-            "$ref": "#/components/schemas/Flags"
-          },
           {
             "type": "object",
             "required": [
@@ -230,9 +185,6 @@
       "Failure": {
         "allOf": [
           {
-            "$ref": "#/components/schemas/Flags"
-          },
-          {
             "type": "object",
             "required": [
               "schema",
@@ -257,7 +209,7 @@
               "request_id": {
                 "type": "string",
                 "pattern": "^[0-9a-f]{16}$",
-                "description": "The X-Request-Id of the request whose refusal was answered before a check was admitted (issue #1101); every refusal on this route is answered before any check, so check_id is null and request_id is present (REFUTATION-r3 H2)."
+                "description": "Every refusal on this route occurs before check admission. The response sets check_id to null and includes the request’s X-Request-Id in request_id."
               },
               "outcome": {
                 "type": "string",

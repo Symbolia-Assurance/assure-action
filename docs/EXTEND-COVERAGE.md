@@ -11,7 +11,7 @@ Use this when Assure does not read a library, extension call or requirement. For
 You may add a proposed model in `coverage.formal_model`: it shares a 4,096-byte limit with `text` and is data Symbolia reviews. Show the request and obtain the consent below before sending it:
 
 ```sh
-curl --request POST https://api.symbolia.ai/v1/feedback \
+curl --request POST https://api.openpremise.com/v1/feedback \
   --header "Authorization: Bearer $ASSURE_API_KEY" \
   --header 'Content-Type: application/json' \
   --data-binary @coverage-request.json

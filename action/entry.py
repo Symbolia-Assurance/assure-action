@@ -193,16 +193,27 @@ import urllib.parse
 from pathlib import Path
 
 _ROOT = Path(__file__).resolve().parents[1]
-if str(_ROOT) not in sys.path:
-    sys.path.insert(0, str(_ROOT))
+if __name__ == '__main__' and __spec__ is None:
+    # Start by module name with an explicit source root and keep the caller's directory.
+    _env = {name: value for name, value in os.environ.items() if not name.startswith('PYTHON')}
+    _env['PYTHONPATH'] = str(_ROOT)
+    os.execve(sys.executable, [sys.executable, '-s', '-P', '-B', '-m', 'action.entry', *sys.argv[1:]], _env)
 
-from action import client as client_mod, declaration_draft, http_identity, repository_manifest, withhold  # noqa: E402
+from action import client as client_mod, declaration_draft, http_identity, pqc, repository_manifest, withhold  # noqa: E402
 from action.client import CHECK_ID_RE, DEFAULT_URL, FEEDBACK_BODY_BYTES, FEEDBACK_LIMITS, LINT_SCHEMA, VERDICT_SCHEMA, Client, GitHub, allow_list, canonical_fail_on  # noqa: E402
 from serve import FLAGS, bundle, is_development, markers, proof_tree, render  # noqa: E402
 from serve.outcomes import OUTCOMES, Refusal, identity_declared_stack, identity_required_step, malformation  # noqa: E402
 FEEDBACK_LIST_NOTES = 10                         # issue #5569: the most notes one feedback input may hold
 
 DEFAULT_PROFILE = 'postgresql-observed-baseline'
+# BURDEN-CUTS-D-1: with `profile:` left out, the checkout names none (no committed declaration of a stack and no one
+# application stack in its files: none found, or two); one sentence, the line to add and the values it takes.
+PROFILE_UNTOLD = ('Assure could not tell the profile; set profile: under with: to '
+                  'python-auth-declared-model, '
+                  'typescript-express-declared-model, typescript-nextjs-declared-model, '
+                  'or (with connection or artefacts) '
+                  'postgresql-observed-baseline, postgresql-declared-model, mysql-declared-model, '
+                  'http-observed-baseline.')
 DEFAULT_OUTPUT = 'assure-verdict.json'
 FAILURE_SCHEMA = 'assure.serve.failure/v1'
 MODES = ('api', 'lint', 'local', 'feedback')       # issue #6269: feedback sends notes and runs no check
@@ -272,7 +283,7 @@ FEEDBACK_RECEIPTS_SCHEMA = 'assure.action.feedback-receipts/v1'
 # that is sent (`typed_requirements`)
 REQUIREMENTS_TYPED_FILE = 'assure-requirements-typed.json'
 # Issue #2651: the check's proof tree, written beside the verdict for every account (`write_proof_tree`); the pull
-# request comment links the API's page for it only when the verdict carries a `tree_url` (Premium and above)
+# request comment links the API's page for it only when the verdict carries a `tree_url` (every plan, PLAN-GATES-OUT-1)
 PROOF_TREE_HTML = 'assure-proof-tree.html'
 PROOF_TREE_JSON = 'assure-proof-tree.json'
 MAX_TYPED_BYTES = 256 * 1024
@@ -327,17 +338,17 @@ KEEP_ENV = ('PATH', 'LANG', 'LC_ALL', 'LC_CTYPE', 'TMPDIR', 'TZ', 'SYSTEMROOT', 
 
 
 def subset_line(subset, tier):
-    """The plan's app subset (the Director, 19 Oct 2026): what was checked, of how much, and what the plan reads."""
+    """The plan's app subset (the Director, 19 Oct 2026): what was collected, of how much, and what the plan reads."""
     mib = bundle.MIB
     tier = tier if tier in bundle.PLAN_INPUT_BYTES else 'free'
-    s = 'Checked your app (%.1f MiB of %.1f MiB). Your %s plan reads up to %d MiB' % (
+    s = 'Collected your app (%.1f MiB of %.1f MiB). Your %s plan reads up to %d MiB' % (
         subset['sent_bytes'] / mib, subset['whole_bytes'] / mib, bundle.PLAN_NAMES[tier],
         bundle.plan_input_bytes(tier) // mib)
-    nxt = bundle.PLAN_NEXT.get(tier)
+    nxt = bundle.plan_next(tier)
     if nxt is not None:
         return s + '; %s reads your whole repository up to %d MiB.' % (bundle.PLAN_NAMES[nxt],
                                                                       bundle.plan_input_bytes(nxt) // mib)
-    if tier in ('usd_200', 'usage'):
+    if tier not in bundle.PLAN_TOP:
         return s + '; beyond %d MiB, talk to us about Enterprise.' % (bundle.plan_input_bytes(tier) // mib)
     return s + '.'
 
@@ -405,7 +416,7 @@ def scrub_process_env(environ):
 # on a command line is visible to every process on the host, so the three secret inputs are read from the environment only.
 FLAG_INPUTS = ('MODE', 'API_URL', 'PROFILE', 'ARTEFACTS', 'DECLARATION', 'COLLECTION_ROLE', 'COLLECTION_PRIVILEGES',
                'DATA_DIR', 'CONFIG_DIRS', 'FAIL_ON', 'ALLOW_PARTIAL', 'SCOPE', 'SCOPE_BINDING', 'ACCEPTED_SCOPE_REF',
-               'REPORT', 'FEEDBACK', 'ALLOW_OVERAGE', 'REQUIREMENTS', 'COMPILE_REQUIREMENTS', 'FRESH_CHECK', 'OUTPUT')
+               'REPORT', 'FEEDBACK', 'ALLOW_OVERAGE', 'REQUIREMENTS', 'COMPILE_REQUIREMENTS', 'FRESH_CHECK', 'OUTPUT', 'SEND_PQC_FILES', 'PQC_FLOOR')
 SECRET_INPUTS = ('API_KEY', 'CONNECTION', 'IDENTITY_KEY')
 
 
@@ -499,7 +510,6 @@ def failure_envelope(check_id, refusal, charged=False):
     doc.update(refusal.to_dict())
     stated = doc['detail'].pop('server_charged', None)
     doc['charged'] = stated if isinstance(stated, bool) else charged
-    doc.update(FLAGS)
     upgrade = getattr(refusal, 'upgrade', None)
     if isinstance(upgrade, dict):    # issue #4577: the server's `upgrade` on a spent free balance's refusal, kept as sent
         doc['upgrade'] = dict(upgrade)
@@ -847,6 +857,8 @@ def post_pr_comment(env, verdict, github, tree=None, tree_bases=(), body=None, l
     if not re.fullmatch(r'[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+', repo) or number is None:
         return None
     if body is not None:
+        if render.PR_OPENPREMISE_FOOTER not in body.splitlines():
+            body = body.rstrip() + '\n\n---\n\n' + render.PR_OPENPREMISE_FOOTER
         body = '%s\n%s\n' % (render.PR_COMMENT_MARKER, body)
     else:
         body = render.pr_comment_markdown(verdict, commit=_head_commit(env), repository=repo, tree=tree,
@@ -1024,7 +1036,9 @@ def previous_states(prev, client, repo, profile, rows):
             continue
         hit = next((e for e in doc.get('entries') or () if isinstance(e, dict) and e.get('commit') == prev['commit']
                     and e.get('state') in ('holds', 'disproven', 'not_established')), None)
-        if hit is not None:
+        # S2-1 ruling T: an entry whose display_state is the assumed grade a holds rests on is compared with nothing, as
+        # the release's states line leaves such a row out (render._release_states_line)
+        if hit is not None and not (hit['state'] == 'holds' and hit.get('display_state') in render.ASSUMED_HOLDS):
             states[rid] = hit['state']
     if asked and failed == len(asked):
         raise ReleaseReadError('the stored requirement history could not be read')
@@ -1127,13 +1141,15 @@ def write_tree_artifacts(tree, directory):
 
 
 def pr_tree(verdict, tree):
-    """{url, proven, total[, formal_model]} for the comment's proof tree line: the verdict's own `tree_url` (the API adds it on
-    Premium and above; a free account's verdict carries none, so no line) and the tree's counts; None without either."""
+    """{url, proven, total[, assumed][, formal_model]} for the comment's proof tree line: the verdict's own `tree_url` (the
+    API adds it on every plan when it holds its link secret, PLAN-GATES-OUT-1) and the tree's counts (`assumed`: the
+    checks that hold on named assumptions, when any do); None without either."""
     url = verdict.get('tree_url') if isinstance(verdict, dict) else None
     if not isinstance(url, str) or not isinstance(tree, dict):
         return None
     x, y = proof_tree.proven(tree)
-    out = {'url': url, 'proven': x, 'total': y}
+    n = proof_tree.on_assumptions(tree)                        # SERIES 2 mend 2: ", N on named assumptions"
+    out = {'url': url, 'proven': x, 'total': y, **({'assumed': n} if n else {})}
     if isinstance(verdict.get('formal_model'), dict):          # issue #3881: the verdict's own, read by render
         out['formal_model'] = verdict['formal_model']
     return out
@@ -1247,7 +1263,10 @@ def goal_rollup_markdown(goals, verdict, declared=None):
                 'the outputs and the exit stay the observed reading\'s.\n\n' % (declared[0], declared[2]))
     if not goals or rows is None:
         return ''
-    states = {r.get('id'): r.get('state') for r in rows}
+    # S2-1 ruling T: a row that holds on an assumed grade (render.assumed_grades) is counted under the grade's words, as
+    # on the proof tree: its state is given to the roll-up as its (first) grade
+    states = {r.get('id'): (render.assumed_grades(r) or (r.get('state'),))[0] if r.get('state') == 'holds'
+              else r.get('state') for r in rows}
     dp = _proposal_module()
     return '\n### Requirement goals\n\n' + lead + ''.join('- %s %s\n' % (render.esc(goal['english']),
                                                                        render.esc(dp.rollup(goal, states)))
@@ -1267,14 +1286,61 @@ def local_requirements_notice(env):
     return None
 
 
+def checkout_profile(top, env):
+    """Select an omitted profile from a committed declaration or bounded application source."""
+    data = repository_manifest.checkout_file_bytes(top, declaration_draft.CHECKOUT_PATH, bundle.LIMITS.file_bytes)
+    if data is not None:
+        doc = _json_object(data)
+        if declaration_draft.matches_js_profile(doc, declaration_draft.NEXTJS_PROFILE):
+            return declaration_draft.NEXTJS_PROFILE
+        if declaration_draft.is_express_declaration(doc):
+            return declaration_draft.EXPRESS_PROFILE
+        if (isinstance(doc, dict) and doc.get('schema') == repository_manifest.IDENTITY_SCHEMA
+                and doc.get('stack') in (*declaration_draft.STACKS.values(), declaration_draft.STDLIB_STACK)):
+            return declaration_draft.PROFILE
+        if isinstance(doc, dict) and doc.get('schema') == declaration_draft.SCHEMA:   # BURDEN-CUTS-D-1: Flask's own form
+            return declaration_draft.PROFILE
+        return DEFAULT_PROFILE
+
+    if repository_manifest.nextjs_present(top):
+        return declaration_draft.NEXTJS_PROFILE
+    packages = repository_manifest.express_packages(top, env)
+    express = bool(packages and repository_manifest.has_express_sources(top, env, packages))
+    candidates = repository_manifest.python_app_candidates(top, env)
+    if candidates is None:
+        if express:
+            raise Refusal('bad_input', 'the checkout has Express sources and its Python application files could not be '
+                          'read for profile selection; select typescript-express-declared-model or commit the declaration '
+                          'for the application to check')
+        return DEFAULT_PROFILE
+    reading = declaration_draft.framework_of(candidates)
+    if express:
+        if reading.frameworks or reading.foreign or reading.stack is not None:
+            raise Refusal('bad_input', 'the checkout has Express sources and Python web application evidence; select '
+                          'typescript-express-declared-model for Express or commit the Python application declaration '
+                          'at .assure/declaration.json')
+        return declaration_draft.EXPRESS_PROFILE
+    # BURDEN-CUTS-D-1: Flask and Django by FastAPI's own evidence, the one framework the files import or build in the
+    # most files (framework_of) and at least one file that builds its application (`sites`)
+    if (any(reading.stack == stack and reading.sites.get(name) for name, stack in declaration_draft.STACKS.items())
+            or (reading.stack == declaration_draft.STDLIB_STACK and declaration_draft.stdlib_entries(candidates))):
+        return declaration_draft.PROFILE
+    return DEFAULT_PROFILE
+
+
 def _inputs(env, conn, conn_error, collect, collector_dir=None, cwd=None, is_mysql=False):
-    profile = _plain(env, 'INPUT_PROFILE') or DEFAULT_PROFILE
+    profile_input = _plain(env, 'INPUT_PROFILE')
+    profile = profile_input or DEFAULT_PROFILE
     artefacts = _plain(env, 'INPUT_ARTEFACTS')
     declaration_text = _plain(env, 'INPUT_DECLARATION')
     has_conn = bool(str(env.get('INPUT_CONNECTION') or '').strip())
-    # serve-102 (DD-156 item 3): python-auth with neither reads the checkout itself, in one step
-    checkout = profile == declaration_draft.PROFILE and not artefacts and not has_conn
     repository_manifest.send_lock_files(env)             # issue #5727: a word other than true or false, before any read
+    if not profile_input and not artefacts and not has_conn:
+        top = Path(env.get('GITHUB_WORKSPACE') or cwd or os.getcwd())
+        profile = checkout_profile(top, env)
+    checkout = profile in (declaration_draft.PROFILE, *declaration_draft.JS_STACKS) and not artefacts and not has_conn
+    if not profile_input and not artefacts and not has_conn and not checkout:
+        raise Refusal('bad_input', PROFILE_UNTOLD)          # BURDEN-CUTS-D-1: the profile could not be told
     if bool(artefacts) == has_conn and not checkout:
         raise Refusal('bad_input', 'set exactly one of connection and artefacts (%s set)'
                       % ('both are' if has_conn else 'neither is'))
@@ -1522,16 +1588,16 @@ LINT_CLEAN_COMMENT = 'No problems found.'
 
 
 def _lint_comment(found):
-    """The body of a `mode: lint` pull request comment: LINT_PREFLIGHT, then the findings as the summary lists them."""
-    if not found:
-        return '%s\n\n%s' % (LINT_PREFLIGHT, LINT_CLEAN_COMMENT)
+    """The lint finding summary and the common pull request footer."""
     lines = [LINT_PREFLIGHT, '']
+    if not found:
+        lines.append(LINT_CLEAN_COMMENT)
     for f in found[:MAX_LINT_COMMENT]:
         lines.append('- %s' % render.esc(_lint_line(f)))
         lines += ['  - %s' % render.esc(t) for t in _lint_fault_texts(f)]
     if len(found) > MAX_LINT_COMMENT:
         lines.append('- and %d more in the job summary' % (len(found) - MAX_LINT_COMMENT))
-    return '\n'.join(lines)
+    return '\n'.join(lines + ['', '---', '', render.PR_OPENPREMISE_FOOTER])
 
 
 def _proposal_module():
@@ -1676,12 +1742,10 @@ def checkout_declaration_at(top, cap, skip_links=False, passed=None):
     `.assure/declaration.json` whose `schema` is another profile's (`_foreign_schema`, e.g. python-auth's) is not
     PostgreSQL intent and is passed over, as if absent; (rel, schema) is appended to `passed` when given."""
     for rel in (DECLARED_CHECKOUT_PATH, declaration_draft.CHECKOUT_PATH):
-        if skip_links and os.path.islink(top / rel):
-            continue
         try:
-            data = _checkout_file(top, rel, cap)
-        except Refusal:
-            if rel == DECLARED_CHECKOUT_PATH and not stat.S_ISDIR(os.lstat(top / '.assure').st_mode):
+            data = repository_manifest.checkout_file_bytes(top, rel, cap, prefix=True, skip_leaf_link=skip_links)
+        except Refusal as exc:
+            if rel == DECLARED_CHECKOUT_PATH and exc.detail.get('component') == '.assure':
                 continue                             # a linked `.assure/` is refused as #2435 named it, below
             raise
         if data is not None:
@@ -1694,7 +1758,7 @@ def checkout_declaration_at(top, cap, skip_links=False, passed=None):
 
 
 def jsonb_opt_in(top, cap):
-    """Issue #6339 (trial-lead 23162): does the checkout's PostgreSQL declaration name `jsonb_schema` as an object?
+    """Issue #6339: does the checkout's PostgreSQL declaration name `jsonb_schema` as an object?
     Read before the collector, it decides only the rf34 collector's --jsonb-schema (and so the schema inventory). It
     refuses nothing, names no passed-over file and keeps no bytes: the declaration sent is read after the collection,
     as on main, and a present one that cannot be read is refused there (`pg_declare`)."""
@@ -1704,26 +1768,6 @@ def jsonb_opt_in(top, cap):
     except (Refusal, OSError, ValueError, TypeError):
         return False
     return isinstance(config, dict) and isinstance(config.get('jsonb_schema'), dict)
-
-
-def _checkout_file(top, rel, cap):
-    parent = top / Path(rel).parent
-    target = top / rel
-    for p, kind in ((parent, stat.S_ISDIR), (target, stat.S_ISREG)):
-        try:
-            st = os.lstat(p)
-        except FileNotFoundError:
-            return None
-        except OSError:
-            raise Refusal('bad_input', '%s could not be read' % rel) from None
-        if not kind(st.st_mode):                     # lstat: a link is neither a directory nor a regular file
-            raise Refusal('bad_input', '%s is a link or not a regular file' % rel)
-    try:
-        fd = os.open(target, os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0))
-        with os.fdopen(fd, 'rb') as f:
-            return f.read(cap + 1)
-    except OSError:
-        raise Refusal('bad_input', '%s could not be read' % rel) from None
 
 
 # issue #2928: the declared profile an observed profile's run also checks when intent is committed in the checkout
@@ -1872,7 +1916,8 @@ def write_proposal(verdict, files, directory, say, artifacts_url=None, proposed=
         say('::warning title=Assure::%s' % _cmd_data('the declaration proposal could not be written (%s)'
                                                      % type(w).__name__))
         return ''
-    return proposal_markdown(counts, artifacts_url, proposed) + '\n' + render.pg_nextsteps.STARTER_LINE + '\n'
+    starter = render.pg_nextsteps.STARTER_LINE + '\n' if render.pg_nextsteps.declared_model_lines(verdict) else ''
+    return proposal_markdown(counts, artifacts_url, proposed) + '\n' + starter       # NEXT-STEP-MENDS-1: the road
 
 
 def _scratch(env):
@@ -1882,8 +1927,8 @@ def _scratch(env):
     return Path(tempfile.mkdtemp(prefix='assure-', dir=temp_root))
 
 
-# issue #6339 (trial-lead 23493 (ii)): the job summary line when the checkout lacks the pull request head the schema
-# inventory is read at. Customer text: the Director's word at the PR head.
+# issue #6339: the job summary line when the checkout lacks the pull request head the schema
+# inventory is read at.
 INVENTORY_MISSING_COMMIT = ('JSON Schema inventory: not sent. The checkout does not hold the pull request head commit %s '
                             'and Assure fetches nothing, so JSONB-SCHEMA-1 reads not established.')
 _FEEDBACK_INPUT_MESSAGES = {
@@ -2053,7 +2098,8 @@ def main(env=None, *, root, argv=None, stdout=None, load_checker=None, pin_path=
         say(OIDC_LINE % (_cmd_data(got['account_id']), _cmd_data(got['expires_at'])))
         return got['key']
     out_text, out_path, out_error = _output_path(env, cwd)
-    state = {'mode': None, 'scratch': None, 'withheld': None, 'session': [], 'report_on': False, 'report': None,
+    state = {'mode': None, 'profile': None, 'scratch': None, 'withheld': None, 'session': [], 'report_on': False,
+             'report': None,
              'report_url': '', 'allow_overage': False, 'requirements_notice': None, 'fresh_check': False,
              'compile_requirements': True, 'draft': None, 'draft_client': None,     # issue #7018: drafts a first run
              'proposed': False, 'proposal_number': None, 'files': None,
@@ -2185,16 +2231,23 @@ def main(env=None, *, root, argv=None, stdout=None, load_checker=None, pin_path=
         except (OSError, ValueError) as w:
             say('::error title=Assure::%s' % _cmd_data('the failure file could not be written (%s)' % type(w).__name__))
         d = state['draft']                        # a check refused on a partial draft: propose it and name its gaps
+        express_draft = d is not None and d.get('profile') in declaration_draft.JS_STACKS
         partial = d is not None and d['record'] is not None and e.outcome == 'profile_refused' and \
             e.detail.get('kind') == 'declaration_invalid'
-        unread = declaration_draft.unread_refused(d['data'], e.detail) if partial else ()   # issue #3969: a defaulted
+        unread = declaration_draft.unread_refused(d['data'], e.detail) if partial and not express_draft else ()
         # field only while the refusal names it; a draft that left out only such fields is still proposed, with a step
         # naming none of them (REFUTATION-r5 MEDIUM-2)
         step, decl_line, decl_md, decl_out = '', '', '', ''
         context = state.get('declaration_context') or {}
         identity = identity_required_step(e.detail, stack=context.get('stack'), path=context.get('rel')) \
             if e.outcome == 'profile_refused' else None
-        if identity is not None:
+        if express_draft:
+            try:
+                decl_line, decl_md, decl_out = declaration_note()
+            except Exception as w:
+                say('::warning title=Assure declaration::%s' % _cmd_data(
+                    'the draft could not be proposed (%s)' % type(w).__name__))
+        elif identity is not None:
             if partial:
                 try:
                     decl_line, decl_md, decl_out = declaration_note()
@@ -2221,7 +2274,7 @@ def main(env=None, *, root, argv=None, stdout=None, load_checker=None, pin_path=
         if identity is not None and context.get('stack') in ('python/django', 'python/fastapi'):
             display_doc = dict(doc, detail=dict(doc['detail'], declared_stack=context['stack']))
         failure = render.failure_markdown(display_doc, reason=not step)
-        # issue #6383 (chief-of-staff 9222): a refused run after collection also says what it withheld and why the
+        # issue #6383: a refused run after collection also says what it withheld and why the
         # requirements text was not sent, as the verdict path does; both go before the failure's last line, so the first
         # line stays the reason and the last line stays "Check <id>." or the refusal line
         held = withhold.summary_markdown(state['withheld']) if state['withheld'] is not None else ''
@@ -2304,6 +2357,7 @@ def main(env=None, *, root, argv=None, stdout=None, load_checker=None, pin_path=
         from action import collect                             # after the pin, like every local-mode import
         conn, conn_error, is_mysql = connection(collect)
         inputs = _inputs(env, conn, conn_error, collect, collector_dir, cwd, is_mysql=is_mysql)
+        state['profile'] = inputs['profile']
         state['scratch'] = _scratch(env)
         if is_mysql and not inputs.get('artefacts'):
             ckw = dict(role=inputs['role'], declaration=inputs['declaration'],
@@ -2322,6 +2376,7 @@ def main(env=None, *, root, argv=None, stdout=None, load_checker=None, pin_path=
             state['draft_client'] = local_mode.LocalClient(engine, limits)
             allow = allow_list(state['draft_client'].profiles(), inputs['profile'])
             checkout = read_checkout(inputs, allow, limits if limits is not None else allow.limits)
+        kernel_dir = local_mode.kernel_dir_from(env)  # the operator setting from before the script scrubbed os.environ
         held = []
         def withheld(counts):    # issue #6383 (#6398): kept as it is logged, so a check refused after collection says it too
             state['withheld'] = counts
@@ -2333,7 +2388,7 @@ def main(env=None, *, root, argv=None, stdout=None, load_checker=None, pin_path=
             on_withheld=withheld, on_collected=session,
             is_mysql=is_mysql, root=root, on_bundle=held.append,   # issue #206: the identity producer's tree
             observe=lambda c: observed_bundle(c, inputs['profile']),   # issue #3153: proposed as in api mode
-            collected=checkout)                                # issue #7018: the checkout's bundle, already withheld
+            collected=checkout, kernel_dir=kernel_dir)         # issue #7018: the checkout's bundle, already withheld
 
         def declared_check(pid, files, counts):  # issue #2928: the same withheld bundle, never a second pass
             work = state['scratch'] / 'declared'
@@ -2343,7 +2398,7 @@ def main(env=None, *, root, argv=None, stdout=None, load_checker=None, pin_path=
                 engine=engine, inputs=dict(inputs, profile=pid, scope=None, scope_binding=None),
                 fail_on_text=declared_fail_on(inputs['fail_on']), conn=None, allow_partial=inputs['allow_partial'],
                 collect_kw=None, scratch=work, cwd=cwd, check_id=check_id, load_checker=load_checker, check_timeout=check_timeout,
-                limits=limits, is_mysql=False, root=root, collected=got)[0]
+                limits=limits, is_mysql=False, root=root, collected=got, kernel_dir=kernel_dir)[0]
         declared_reading(inputs['profile'], held[0] if held else None, declared_check, limits, 'checker_error',
                          lambda: local_mode.LocalClient(engine, limits).profiles())
         return dict(verdict, charged=False), ignored             # issue #1103: no API was contacted; nothing charged
@@ -2486,19 +2541,27 @@ def main(env=None, *, root, argv=None, stdout=None, load_checker=None, pin_path=
             say('Assure: %s written in the runner: %d repository file(s), commit %s, tree %s' % (
                 repository_manifest.NAME, len(written['files']), written['commit'], written['tree']))
 
-    def declaration(collected, where, target, checkout, data=None, drafted=None):
-        """serve-102 (DD-150, DD-156): python-auth with no declaration runs on a draft, bounded by it; on a pull
+    def declaration(collected, where, target, checkout, data=None, drafted=None, profile=declaration_draft.PROFILE):
+        """A repository with no declaration runs on a draft, bounded by it. On a pull
         request, a checkout's declaration that is not yet on the base branch is the same unaccepted draft. `data` is
         the checkout's bytes when the bundle holds them withheld (issue #2435)."""
         top = declaration_draft.toplevel(where, env)
         rel = target.resolve().relative_to(top.resolve()).as_posix() if top is not None and \
             str(target.resolve()).startswith(str(top.resolve()) + os.sep) else declaration_draft.CHECKOUT_PATH
+        existing = collected.files.get(declaration_draft.NAME)
+        if profile in declaration_draft.JS_STACKS and existing is not None:
+            if not declaration_draft.matches_js_profile(_json_object(existing), profile):
+                raise Refusal('bad_input', 'the declaration at %s must match the selected profile' % rel)
         if declaration_draft.NAME not in collected.files:
             repo = {n[len(repository_manifest.PREFIX):]: d for n, d in collected.files.items()
                     if n.startswith(repository_manifest.PREFIX)}
+            if profile in declaration_draft.JS_STACKS:
+                drafted = declaration_draft.draft(repo, client=state['draft_client'], profile=profile)
+                if checkout and profile == declaration_draft.NEXTJS_PROFILE:
+                    declaration_draft.record_inventory(drafted)
             if checkout and drafted is None and top is not None \
                     and declaration_draft.stack_of(repo) in declaration_draft.FRAMEWORK_STACKS.values():
-                # issue #5778 (remodel 3864): a Django or FastAPI first-run draft reads its lock_locators from the
+                # issue #5778: a Django or FastAPI first-run draft reads its lock_locators from the
                 # requirements file that pins the framework, and only that one (Client.declaration_proposal prechecks
                 # the whole body, these bytes included)
                 repo.update({rel: data for rel, data in repository_manifest.requirement_files(
@@ -2517,8 +2580,12 @@ def main(env=None, *, root, argv=None, stdout=None, load_checker=None, pin_path=
                 express_packages=(lambda: repository_manifest.express_packages(top, env)) if checkout and top is not None
                 else None)
             data = declaration_draft.dumps(record['declaration'])
+            if profile in declaration_draft.JS_STACKS:
+                withhold.check_express_file(declaration_draft.NAME, data)
+                if not declaration_draft.matches_js_profile(record['declaration'], profile):
+                    raise Refusal('checker_error', 'the JavaScript proposal does not match the selected stack')
             collected.files[declaration_draft.NAME] = data
-            state['draft'] = {'record': record, 'data': data, 'top': top, 'rel': rel}
+            state['draft'] = {'record': record, 'data': data, 'top': top, 'rel': rel, 'profile': profile}
             say('Assure: %s drafted in the runner from %d repository file(s); %d field(s) to confirm' % (
                 declaration_draft.NAME, len(repo), len(record['confirm'])))
             # issue #4395: no requirements.md in the files read: a starter one goes in the same proposal
@@ -2530,7 +2597,8 @@ def main(env=None, *, root, argv=None, stdout=None, load_checker=None, pin_path=
             on_base = declaration_draft.on_base(
                 top, rel, collected.files[declaration_draft.NAME] if data is None else data, env)
             if on_base is not True:
-                state['draft'] = {'record': None, 'data': None, 'top': top, 'rel': rel, 'unread': on_base is None}
+                state['draft'] = {'record': None, 'data': None, 'top': top, 'rel': rel, 'unread': on_base is None,
+                                  'profile': profile}
         # Supplied-carrier context does not make a supplied declaration a draft.
         try:
             declared = json.loads(bytes(data if data is not None else collected.files[declaration_draft.NAME]))
@@ -2609,7 +2677,9 @@ def main(env=None, *, root, argv=None, stdout=None, load_checker=None, pin_path=
                                                     defaulted=declaration_draft.unread_required(d['data']) +
                                                     declaration_draft.unread_defaulted(d['data'])
                                                     if verdict and d['record'].get('stack') == declaration_draft.STACK
-                                                    else ())      # REFUTATION-r5 HIGH-1: a Flask draft's defaults only
+                                                    else (),
+                                                    checked=d.get('profile') not in declaration_draft.JS_STACKS
+                                                    or verdict)
             if told.startswith('not proposed'):
                 if compare:
                     md += '\n%s\n' % declaration_draft.compare_markdown(compare)
@@ -2693,8 +2763,8 @@ def main(env=None, *, root, argv=None, stdout=None, load_checker=None, pin_path=
     def pg_declare(top, cap):
         """Issue #2435: `declare` for `action.collect._gather` on postgresql-declared-model: the checkout's
         declaration, else a draft from the collector's own (not yet withheld) snapshot and sidecar in `raw`, recorded
-        to be proposed; None when nothing can be drafted (the missing file is then refused as before). Issue #6339
-        (trial-lead 23162): only the opt-in is read before the collector (`jsonb_opt_in`)."""
+        to be proposed; None when nothing can be drafted (the missing file is then refused as before). Issue #6339:
+        only the opt-in is read before the collector (`jsonb_opt_in`)."""
         def declare(raw):
             got = pg_checkout_at(top, cap)
             if got is not None:
@@ -2730,7 +2800,7 @@ def main(env=None, *, root, argv=None, stdout=None, load_checker=None, pin_path=
             state['draft']['shown'] = None if withheld is None else declaration_draft.dumps(withheld[0]['declaration'])
 
     def pg_inventory(top):
-        """Issue #6339 (trial-lead 23162): `inventory` for `action.collect._gather`, which calls it only under the rf34
+        """Issue #6339: `inventory` for `action.collect._gather`, which calls it only under the rf34
         opt-in: the committed JSON Schema files under `directory` as raw/jsonb_schema_repository.json, read at the
         commit the check is about (`_head_commit`: on a pull request the event's `pull_request.head.sha`, never the
         merge commit) and kept for `inventory_on_base`. A fault sends no inventory; the row reads not established."""
@@ -2741,7 +2811,7 @@ def main(env=None, *, root, argv=None, stdout=None, load_checker=None, pin_path=
             try:
                 state['pg_inventory'] = jsonb_schemas.collect(top, raw, directory, env=env,
                                                               commit=sha if bundle.commit_ok(sha) else 'HEAD')
-            except jsonb_schemas.MissingCommit as e:      # trial-lead 23493 (ii): the summary names the commit
+            except jsonb_schemas.MissingCommit as e:      # the summary names the missing commit
                 state['pg_inventory'] = None
                 try:
                     _append(env.get('GITHUB_STEP_SUMMARY'), '\n' + INVENTORY_MISSING_COMMIT % e.commit + '\n')
@@ -2787,26 +2857,43 @@ def main(env=None, *, root, argv=None, stdout=None, load_checker=None, pin_path=
         `state['draft_client']`), withheld. Issue #7018: api mode and local mode read it the same way."""
         top = Path(env.get('GITHUB_WORKSPACE') or cwd)
         drafted = {}
+        target = top / declaration_draft.CHECKOUT_PATH
+        cap = min([lim.file_bytes] + [bundle.rule_cap(rule, lim) for rule in allow.required
+                                     if rule.path == declaration_draft.NAME])
+        data = repository_manifest.checkout_file_bytes(top, declaration_draft.CHECKOUT_PATH, cap)
+        if inputs['profile'] in declaration_draft.JS_STACKS:
+            collect_js = (repository_manifest.nextjs_checkout if inputs['profile'] == declaration_draft.NEXTJS_PROFILE
+                          else repository_manifest.express_checkout)
+            collected, modes = collect_js(top, allow, lim, env)
+            if data is not None:
+                collected.files[declaration_draft.NAME] = data
+            collected = withhold.apply(collected, allow)
+            declaration(collected, top, target, checkout=True, profile=inputs['profile'])
+            manifest_written(repository_manifest.complete(collected, inputs['profile'], top, env, modes))
+            return withhold.apply(collected, allow)
 
         def plan_draft(repo, library_versions):         # the plan's app subset: the server's drafter drafts from it
             drafted['record'] = declaration_draft.draft(repo, client=state['draft_client'],
                                                         library_versions=library_versions)
             return drafted['record']
-        collected, modes, subset = repository_manifest.checkout_for_plan(top, allow, lim, env, draft=plan_draft)
+        doc = _json_object(data) if data is not None else None
+        if declaration_draft.is_express_declaration(doc):
+            raise Refusal('bad_input', 'the checkout declares typescript/express; select '
+                          'typescript-express-declared-model to check it')
+        collected, modes, subset = repository_manifest.checkout_for_plan(top, allow, lim, env,
+                                                                          draft=plan_draft, declaration=doc)
         if subset is not None:
             state['subset'] = subset
             say('Assure: ' + subset_line(subset, (state.get('plan') or {}).get('tier')))
-        kept = repository_manifest.kept_lock_line(top, env, lim.file_bytes)   # #5727 (remodel 3780)
+        kept = repository_manifest.kept_lock_line(top, env, lim.file_bytes)   # #5727
         if kept is not None:
             say(kept)
         line = repository_manifest.bound_line(top, collected.files, lim.file_bytes)
         if line is not None:                  # issue #3841: the declaration bounds what leaves the runner
             say(line)
         collected = withhold.apply(collected, allow)
-        target = top / declaration_draft.CHECKOUT_PATH
-        checked = repository_manifest.checkout_path(top, declaration_draft.CHECKOUT_PATH)   # issue #5736
-        if isinstance(checked, Path):
-            collected.files[declaration_draft.NAME] = checked.read_bytes()
+        if data is not None:
+            collected.files[declaration_draft.NAME] = data
         # issue #5778: the first run drafts its declaration before the manifest is completed, so the manifest binds
         # it and the pin files it names are collected under the committed declaration's rules
         declaration(collected, top, target, checkout=True, drafted=drafted.get('record'))
@@ -2854,6 +2941,7 @@ def main(env=None, *, root, argv=None, stdout=None, load_checker=None, pin_path=
         collect = load_collect() if conn_text.strip() else None
         conn, conn_error, is_mysql = connection(collect) if collect is not None else (None, None, False)
         inputs = _inputs(env, conn, conn_error, collect, collector_dir, cwd, is_mysql=is_mysql)
+        state['profile'] = inputs['profile']
         if not _FAIL_ON_SHAPE.fullmatch(inputs['fail_on']):
             raise Refusal('bad_input', 'fail-on must be a short comma list of statuses, or never')
         upload, state['requirements_notice'] = requirements_upload(env, cwd, state['goals'],
@@ -2912,9 +3000,14 @@ def main(env=None, *, root, argv=None, stdout=None, load_checker=None, pin_path=
                 collected = withhold.apply(observed_bundle(bundle.from_directory(art, allow, lim), inputs['profile']), allow)
             except Refusal as e:
                 raise _with_layout(e, allow, art) from None
-            manifest_written(repository_manifest.complete(collected, inputs["profile"], art, env))
-            if inputs["profile"] == declaration_draft.PROFILE:
-                declaration(collected, art, repository_manifest.raw_dir(art) / "declaration.json", checkout=False)
+            if inputs["profile"] not in declaration_draft.JS_STACKS:
+                manifest_written(repository_manifest.complete(collected, inputs["profile"], art, env))
+            if inputs["profile"] in (declaration_draft.PROFILE, *declaration_draft.JS_STACKS):
+                declaration(collected, art, repository_manifest.raw_dir(art) / "declaration.json", checkout=False,
+                            profile=inputs["profile"])
+            if inputs["profile"] in declaration_draft.JS_STACKS:
+                manifest_written(repository_manifest.complete(collected, inputs["profile"], art, env))
+                collected = withhold.apply(collected, allow)
         elif is_mysql:
             state['scratch'] = _scratch(env)
             work = state['scratch'] / 'collect'
@@ -2982,8 +3075,9 @@ def main(env=None, *, root, argv=None, stdout=None, load_checker=None, pin_path=
         try:
             if kw.get('body') is None:
                 kw['setup'] = setup_run(env, cwd)           # F10: the setup run's broken rules are in your code
-            post_pr_comment(env, verdict, GitHub(_plain(env, 'GITHUB_API_URL') or None,
-                                                 str(env.get('GITHUB_TOKEN')).strip()), **kw)
+            effective_env = dict(env, INPUT_PROFILE=state['profile']) if state['profile'] else env
+            post_pr_comment(effective_env, verdict, GitHub(_plain(env, 'GITHUB_API_URL') or None,
+                                                           str(env.get('GITHUB_TOKEN')).strip()), **kw)
         except Refusal as e:
             if e.detail.get('status') == 403 and e.detail.get('comment_stage') != 'legacy_supersession':
                 # The current comment could not be written; legacy failures retain their partial-success warning.
@@ -2993,6 +3087,32 @@ def main(env=None, *, root, argv=None, stdout=None, load_checker=None, pin_path=
         except Exception as e:  # the class name only, never a value
             say('::warning title=Assure comment::%s' % _cmd_data(
                 'the pull request comment failed unexpectedly (%s)' % type(e).__name__))
+
+    def run_pqc():
+        state['profile'] = pqc.PROFILE
+        if state['mode'] != 'api' or _plain(env, 'INPUT_SEND_PQC_FILES').lower() != 'true':
+            raise Refusal('bad_input', 'PQC checkout requests require mode api and send-pqc-files: true')
+        if any(_plain(env, 'INPUT_' + field) for field in (
+                'CONNECTION', 'ARTEFACTS', 'REQUIREMENTS', 'SCOPE', 'SCOPE_BINDING', 'ACCEPTED_SCOPE_REF')):
+            raise Refusal('bad_input', 'PQC checkout requests take their scope and requirement from the checkout')
+        if out_error is not None:
+            raise out_error
+        checkout = os.path.realpath(env.get('GITHUB_WORKSPACE') or cwd)
+        payload = pqc.checkout(checkout, env, _plain(env, 'INPUT_PQC_FLOOR') or 'general')
+        url = _plain(env, 'INPUT_API_URL') or DEFAULT_URL
+        key = raw_key.strip() or oidc_sign_in(url)
+        client = (client_factory or Client)(url, key)
+        tree = scrub.deep(pqc.request(client, payload))
+        code = 0 if tree['status'] == pqc.HOLDS else 1
+        colour = {'HOLDS': 'green', 'DISPROVEN': 'red', 'NOT ESTABLISHED': 'yellow'}[tree['status']]
+        body = pqc.markdown(tree)
+        _write_file(out_path, (json.dumps(tree, ensure_ascii=False, indent=2) + '\n').encode('utf-8'))
+        _append(env.get('GITHUB_STEP_SUMMARY'), body)
+        pr_comment(None, body=body.rstrip('\n'))
+        outputs('verdict', code, 'requirements-not-established=%d\nrequirements-disproven=%d\n' % (
+            tree['status'] == 'NOT ESTABLISHED', tree['status'] == 'DISPROVEN'), lint_colour=colour)
+        say('Assure · ' + pqc.headline(tree))
+        return code
 
     def finish_lint(doc, ignored):
         """serve-043: write the lint record to the output path, the findings to the job summary and as warnings, and the
@@ -3029,7 +3149,7 @@ def main(env=None, *, root, argv=None, stdout=None, load_checker=None, pin_path=
         for f in found:
             say('::warning title=%s::%s' % (_cmd_prop('Assure lint'), _cmd_data(_lint_line(f))))
         if ignored:
-            say(_notice_line(ignored, _plain(env, 'INPUT_PROFILE') or DEFAULT_PROFILE))
+            say(_notice_line(ignored, state['profile']))
         if decl_line:
             say(decl_line)
         say(LINT_LINE % {'reading': 'ready for a check' if clean else 'fix these before a check',
@@ -3043,6 +3163,8 @@ def main(env=None, *, root, argv=None, stdout=None, load_checker=None, pin_path=
             if argv_error is not None:                 # issue #1953: before any input is read
                 raise argv_error
             state['mode'] = _mode(env)
+            if _plain(env, 'INPUT_PROFILE') == pqc.PROFILE:
+                return run_pqc()
             if state['mode'] == 'feedback':          # every feedback-mode run sets the three feedback outputs:
                 feedback_outputs([], [])             # a run refused before the first send leaves them at none confirmed
             state['report_on'] = parse_report(_plain(env, 'INPUT_REPORT'), state['mode'])   # serve-014: before anything is read
@@ -3055,7 +3177,7 @@ def main(env=None, *, root, argv=None, stdout=None, load_checker=None, pin_path=
             if state['mode'] == 'feedback':          # issue #6269: no check; a Refusal still goes through failed()
                 return run_feedback()
             verdict, ignored = run_local() if state['mode'] == 'local' else run_api()
-            inputs_profile = _plain(env, 'INPUT_PROFILE') or DEFAULT_PROFILE
+            inputs_profile = state['profile']
         except Refusal as e:
             return failed(with_plan_line(e, state.get('plan')))
         except Exception as e:  # typed, never a traceback; the class name only, never a value
@@ -3073,7 +3195,8 @@ def main(env=None, *, root, argv=None, stdout=None, load_checker=None, pin_path=
     unrenderable = 'api_error' if state['mode'] == 'api' else 'checker_error'
     report_extra = ''
     usage_doc = None
-    if state['mode'] == 'api' and state.get('client') is not None and isinstance(verdict.get('usage'), dict):
+    if (state['mode'] == 'api' and state.get('client') is not None
+            and (isinstance(verdict.get('usage'), dict) or isinstance(state.get('plan'), dict))):
         try:                                           # issue #3219: the plan, read after the check; never the verdict
             usage_doc = state['client'].usage()
         except Exception:  # an older server or a fault: no plan line, as before

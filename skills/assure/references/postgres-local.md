@@ -138,13 +138,14 @@ The declared profile, `postgresql-declared-model`, reads your declaration from `
       - name: Assure check from collected files
         uses: Symbolia-Assurance/assure-action@v0
         with:
+          api-url: https://api.openpremise.com
           api-key: ${{ secrets.ASSURE_API_KEY }}
           profile: postgresql-declared-model
           artefacts: collected
           fail-on: fails
 ```
 
-If your repository admits only actions pinned to a commit SHA, pin a release instead: `git ls-remote https://github.com/Symbolia-Assurance/assure-action refs/tags/v0.1.N 'refs/tags/v0.1.N^{}'` prints the release's commit SHA (on the `^{}` line when the tag is annotated, else on its only line), and each release's notes print the line to copy. Write the `uses:` line as `Symbolia-Assurance/assure-action@<40-hex sha> # v0.1.N`, so the comment names the release the SHA belongs to, and move both together to a newer release.
+If your repository admits only actions pinned to a commit SHA, set `tag` to the release tag you selected. Then `git ls-remote https://github.com/Symbolia-Assurance/assure-action "refs/tags/$tag" "refs/tags/$tag^{}"` prints the release's commit SHA (on the `^{}` line when the tag is annotated, else on its only line), and each release's notes print the line to copy. Write the `uses:` line as `Symbolia-Assurance/assure-action@<40-hex sha> # <selected release tag>`, so the comment names the release the SHA belongs to, and move both together to a newer release.
 
 ## Bringing the folder to the runner
 
@@ -192,6 +193,7 @@ jobs:
         id: assure
         uses: Symbolia-Assurance/assure-action@v0
         with:
+          api-url: https://api.openpremise.com
           api-key: ${{ secrets.ASSURE_API_KEY }}
           profile: postgresql-observed-baseline
           artefacts: collected

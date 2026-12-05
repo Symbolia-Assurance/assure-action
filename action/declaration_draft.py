@@ -38,7 +38,36 @@ from urllib.parse import quote
 from serve import FLAGS
 from serve.outcomes import Refusal
 
+STDLIB_STACK = 'python/stdlib-http'
+STDLIB_REASON = ('Assure could not locate a standard-library HTTP server constructed with a named request handler '
+                 'or WSGI application. Commit an assure.identity.declaration/v1 declaration for python/stdlib-http '
+                 'at .assure/declaration.json. For a custom dispatch shape, review the adapter bridge: '
+                 'https://github.com/Symbolia-Assurance/assure-action/blob/main/docs/ADAPTER-BRIDGE.md')
+
+
+def _proposal_inputs():
+    try:
+        from action import proposal_inputs
+        return proposal_inputs
+    except ImportError:
+        import assure.proposal_inputs as proposal_inputs
+        return proposal_inputs
+
+
+def stdlib_entries(files):
+    return _proposal_inputs().stdlib_entries(files)
+
+
+def _the_apps_file(name):
+    return _proposal_inputs().the_apps_file(name)
+
 PROFILE = 'python-auth-declared-model'
+EXPRESS_PROFILE = 'typescript-express-declared-model'
+EXPRESS_STACK = 'typescript/express'
+NEXTJS_PROFILE = 'typescript-nextjs-declared-model'
+NEXTJS_STACK = 'typescript/nextjs'
+JS_STACKS = {EXPRESS_PROFILE: EXPRESS_STACK, NEXTJS_PROFILE: NEXTJS_STACK}
+EXPRESS_SCHEMA = 'assure.identity.declaration/v1'
 NAME = 'raw/declaration.json'
 CHECKOUT_PATH = '.assure/declaration.json'          # where an accepted declaration lives in a checked-out repository
 PROPOSAL_SCHEMA = 'assure.identity.declaration-proposal/v1'
@@ -121,6 +150,10 @@ BOOKKEEPING = ('schema', 'id', 'language', 'idiom') + tuple(FLAGS)
 # over a committed declaration; its verdict reads neither, so it is not in READS_INTENT. Read by tests only until
 # #2249's other parts read it.
 INTENT_FLOWS = {
+    NEXTJS_PROFILE: {'drafter': 'action.declaration_draft.draft', 'intent_path': CHECKOUT_PATH,
+                     'declared_profile': NEXTJS_PROFILE},
+    EXPRESS_PROFILE: {'drafter': 'action.declaration_draft.draft', 'intent_path': CHECKOUT_PATH,
+                      'declared_profile': EXPRESS_PROFILE},
     PROFILE: {'drafter': 'action.declaration_draft.draft', 'intent_path': CHECKOUT_PATH, 'declared_profile': PROFILE},
     'postgresql-declared-model': {'drafter': 'action.entry.draft_proposal',          # via assure.declare_proposal
                                   'intent_path': CHECKOUT_PATH, 'declared_profile': 'postgresql-declared-model'},
@@ -153,8 +186,7 @@ STARTER_PHRASES = (
 )
 STARTER_TITLE = '# What this app promises'
 # a heading: no reader takes it for a promise, and it holds no promise number
-STARTER_INVITE = ('## Add your own promises below, one per line. Premium checks the ones the free catalogue cannot '
-                  'decide.')
+STARTER_INVITE = '## Add your own promises below, one per line.'
 
 
 def _starter_ids(decl):
@@ -227,8 +259,7 @@ def starter_section(data):
              'is unset (the default) or names `%s`; a run with `requirements: none` or another file, or in local mode, '
              'does not.' % (STARTER_PATH, STARTER_PATH), '', 'The promises it holds:', '']
     lines += ['- %s' % p for p in starter_promises(data)]
-    lines += ['', 'Add your own promises to it on this branch, one per line. The free check decides the ones above; '
-              'Premium checks the promises it cannot decide yet.']
+    lines += ['', 'Add your own promises on this branch, one per line. The check evaluates the listed promises.']
     return '\n'.join(lines) + '\n'
 
 
@@ -244,14 +275,8 @@ FRAMEWORK_STACKS = {b'fastapi': 'python/fastapi', b'django': 'python/django'}   
 
 
 # issue #4590: a repository that serves HTTP with the standard library and imports no web framework
-_HTTP_SERVER = re.compile(rb'(?m)^[ \t]*(?:from[ \t]+http\.server[ \t]+import\b|import[ \t]+http\.server\b)')
-STDLIB_STACK = 'python/stdlib-http'
-STDLIB_REASON = ('this repository serves HTTP with the standard library (http.server) and imports no web framework; '
-                 'Assure drafts declarations for Flask, FastAPI and Django only, so write the declaration: '
-                 'schema assure.identity.declaration/v1 with stack python/stdlib-http, committed at '
-                 + CHECKOUT_PATH + '. Assure reads one standard-library shape natively (a literal route table and '
-                 'one dispatcher that calls one guard); any other shape maps onto it with an adapter bridge in that '
-                 'file: https://github.com/Symbolia-Assurance/assure-action/blob/main/docs/ADAPTER-BRIDGE.md')
+_STDLIB_HTTP = {'http.server', 'wsgiref.simple_server'}
+_STDLIB_IMPORT = re.compile(rb'(?m)^[ \t]*(?:from|import)[ \t]+(?:http\.server|wsgiref\.simple_server)\b')
 
 
 #: issue #7460: a file that imports the framework and builds its application object (Django builds none: a URLconf or
@@ -276,11 +301,6 @@ _FOREIGN = {'starlette.applications.Starlette': 'starlette', 'starlette.Starlett
             'sanic.Sanic': 'sanic', 'litestar.Litestar': 'litestar', 'aiohttp.web.Application': 'aiohttp',
             'falcon.App': 'falcon', 'falcon.API': 'falcon', 'falcon.asgi.App': 'falcon',
             'tornado.web.Application': 'tornado', 'bottle.Bottle': 'bottle'}
-#: issue #7595: directories whose files are not the repository's own application (tests, vendored copies, virtual
-#: environments); test modules by name too
-_NOT_THE_APP = frozenset({'test', 'tests', 'testing', 'venv', '.venv', 'virtualenv', '.tox', 'site-packages',
-                          'dist-packages', 'node_modules', 'vendor', 'vendored', '_vendor', 'third_party',
-                          'third-party', 'thirdparty'})
 
 
 class Reading(NamedTuple):
@@ -291,12 +311,6 @@ class Reading(NamedTuple):
     frameworks: list
     sites: dict
     foreign: dict
-
-
-def _the_apps_file(name):
-    parts = name.split('/')
-    return not (any(p in _NOT_THE_APP for p in parts[:-1]) or parts[-1] == 'conftest.py'
-                or parts[-1].startswith('test_') or parts[-1].endswith('_test.py'))
 
 
 def _read_file(data):
@@ -311,7 +325,7 @@ def _read_file(data):
     except (SyntaxError, ValueError, RecursionError, MemoryError):
         seen = set(_IMPORT.findall(data))
         return ({m.decode('ascii') for m in seen}, {m.decode('ascii') for m in seen if _BUILT[m].search(data)}, set(),
-                bool(_HTTP_SERVER.search(data)))
+                bool(_STDLIB_IMPORT.search(data)))
     names, imported, http = {}, set(), False
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
@@ -319,12 +333,13 @@ def _read_file(data):
                 top = a.name.split('.')[0]
                 names[a.asname or top] = a.name if a.asname else top
                 imported.add(top)
-                http = http or a.name == 'http.server'
+                http = http or a.name in _STDLIB_HTTP
         elif isinstance(node, ast.ImportFrom) and node.module and not node.level:
             for a in node.names:
                 names[a.asname or a.name] = node.module + '.' + a.name
             imported.add(node.module.split('.')[0])
-            http = http or node.module == 'http.server'
+            http = http or node.module in _STDLIB_HTTP or any(
+                node.module + '.' + a.name in _STDLIB_HTTP for a in node.names)
 
     def qualified(node):
         if isinstance(node, ast.Name):
@@ -442,13 +457,31 @@ def express_reason(packages):
     drafts no declaration; `packages` are the package.json files that depend on express (action/repository_manifest.py
     `express_packages`)."""
     return ('this repository is a typescript/express application (%s %s on express) and its Python files import no '
-            'web framework; python-auth-declared-model does not serve typescript/express yet, so Assure drafts no '
-            'Flask declaration for it and reads no row from one'
+            'web framework; python-auth-declared-model does not serve typescript/express, so Assure drafts no '
+            'Flask declaration for it. Select typescript-express-declared-model to check its Express routes.'
             % (_files(list(packages)), 'depends' if len(packages) == 1 else 'depend'))
 
 
+def matches_js_profile(value, profile):
+    return isinstance(value, dict) and value.get('schema') == EXPRESS_SCHEMA and value.get('stack') == JS_STACKS.get(profile)
+
+
+def record_inventory(record):
+    """Mark a first-run proposal complete only after collecting the full local App Router tree."""
+    doc = record['declaration']
+    if matches_js_profile(doc, NEXTJS_PROFILE):
+        doc['registrations_complete'] = True
+        record['sources']['/registrations_complete'] = 'local App Router file inventory'
+        record['confirm'] = [p for p in record['confirm'] if p != '/registrations_complete']
+    return record
+
+
+def is_express_declaration(value):
+    return isinstance(value, dict) and value.get('schema') == EXPRESS_SCHEMA and value.get('stack') == EXPRESS_STACK
+
+
 def draft(files, repository_id=None, *, client, library_versions=None, gin_modules=None,
-          express_packages=None):
+          express_packages=None, profile=PROFILE):
     """The engine's proposal record for the repository's stack (`framework_of`); incomplete fields retain their unread
     sources for review. A Flask repository is sent as on main (no `stack`); one whose files import no web framework
     and build no application is main's Flask reading, sent as stack python/flask (issue #7595: the server refuses a
@@ -457,9 +490,12 @@ def draft(files, repository_id=None, *, client, library_versions=None, gin_modul
     `express_packages` (a callable returning the checkout's package.json files that depend on express, or None): issue
     #7434, that typescript/express application is refused bad_input. The Action's checkout first run passes both
     (action/entry.py `declaration`). `library_versions`: the derived raw/LIBRARY-VERSIONS.json bytes the collector
-    sends (issue #3128), or None."""
+    sends (issue #3128), or None. An Express checkout uses the selected profile and submits its sources directly to
+    the Express proposer. The proposal record and its confirmation fields are returned unchanged."""
+    if profile in JS_STACKS:
+        return client.declaration_proposal(files, stack=JS_STACKS[profile])
     reading = framework_of(files)
-    if reading.stack == STDLIB_STACK:
+    if reading.stack == STDLIB_STACK and not stdlib_entries(files):
         raise Refusal('bad_input', STDLIB_REASON)
     if reading.stack is None and (len(reading.frameworks) > 1 or reading.foreign):
         raise Refusal('bad_input', undecided_reason(reading))   # issue #7574: never drafted Flask silently
@@ -475,6 +511,8 @@ def draft(files, repository_id=None, *, client, library_versions=None, gin_modul
     if library_versions is not None:
         args['library_versions'] = library_versions
     return client.declaration_proposal(files, **args)
+
+
 def dumps(decl):
     return (json.dumps(decl, indent=2) + '\n').encode('utf-8')
 
@@ -539,15 +577,66 @@ def _read_at(record, p):
                                              if k.startswith(p + '/')), 'unread')
 
 
+def _express_review(record, rel):
+    if record.get('stack') != EXPRESS_STACK:
+        return []
+    lines = []
+    if (record.get('declaration') or {}).get('registrations_complete') is False:
+        lines += ['', 'The Express route inventory is unconfirmed. Compare the proposed apps and mounted routers '
+                      'with every deployed startup entry point. Once all route registrations are included, set '
+                      '`registrations_complete` to `true` in `%s`. The checker withholds its route verdict while '
+                      'this field is false.' % rel]
+    locations = record.get('unread_sources') or []
+    if locations:
+        lines += ['', 'Check these source locations for additional Express application or router registrations '
+                      'before confirming the application list.']
+        lines += ['- `%s`' % at for at in locations]
+    return lines
+
+
+# DECLARATION-JUDGE-1 (the meaning reviewer's 136453 item 3): above the fields the core's declaration step found missing
+TO_COMPLETE_HEAD = 'Fields to fill in before you send this declaration (Assure did not find them in your code):'
+
+
+def _to_complete_lines(record):
+    """DECLARATION-JUDGE-1: the draft's `to_complete` rows (the core's own refusal of the draft, one per fault), under
+    TO_COMPLETE_HEAD; nothing where the record has none, where the draft passed, or where the step was not judged."""
+    rows = record.get('to_complete')
+    rows = [r for r in rows if isinstance(r, dict) and isinstance(r.get('pointer'), str) and '`' not in r['pointer']
+            and isinstance(r.get('text'), str) and r['text']] if isinstance(rows, list) else []
+    if not rows:
+        return []
+    return [TO_COMPLETE_HEAD, ''] + ['- `%s`: %s' % (r['pointer'], r['text']) for r in rows] + ['']
+
+
 def _section(record, rel, source, lead=None):
     """One file's section of the body; `lead`, when given, replaces its first sentence (issue #2934: an observed
     verdict is not bounded by the draft)."""
-    lines = [_SECTION % rel, '', lead or 'Assure drafted `%s` from %s and checked your app against the draft. Until this '
-             'pull request is merged, every Assure result is bounded by the draft.' % (rel, source), '']
-    if isinstance(record.get('stack'), str) and record['stack'] in FRAMEWORK_STACKS.values():
+    lines = [_SECTION % rel, '', lead or 'Assure drafted `%s` from %s. For this profile, a run with no declaration in the '
+             'checkout drafts a fresh one and is bounded by it, and a pull request run from a checkout is bounded as an '
+             'unaccepted declaration unless the base branch carries the same declaration bytes.' % (rel, source), '']
+    if isinstance(record.get('stack'), str) and (record['stack'] in FRAMEWORK_STACKS.values() or record['stack'] == STDLIB_STACK):
         lines += ['Drafted for the `%s` stack.' % record['stack'], '']     # issue #3376
+    lines += _to_complete_lines(record)
     lines += ['Fields to confirm:', '']
     lines += ['- %s (%s)' % (label, _where(at)) for label, at in _confirm_rows(record)]
+    declaration, sources = record.get('declaration'), record.get('sources')
+    if (record.get('schema') == PROPOSAL_SCHEMA and 'kept' not in record
+            and isinstance(declaration, dict) and declaration.get('registrations_complete') is True
+            and isinstance(sources, dict) and sources.get('/registrations_complete') == 'unread'
+            and '/registrations_complete' in record['confirm']):
+        if record.get('stack') == 'python/django':
+            location = sources.get('/stack')
+            safe_line = r'(?:[A-Za-z0-9_-][\w.-]*/)*[A-Za-z0-9_-][\w.-]*\.py:[1-9][0-9]*'
+            if isinstance(location, str) and re.fullmatch(safe_line, location, re.ASCII):
+                lines += ['', 'The draft assumes all route registrations are listed. Start at the URL list the drafter used, '
+                          '`%s`. Check included URL lists and run-time registrations. If you cannot account for every registration, '
+                          'mark the route list incomplete before accepting the draft.' % location]
+        elif record.get('stack') == 'python/flask' and 'app_objects' not in declaration:
+            lines += ['', 'This draft marks registrations complete without identifying a Flask app object. In the declaration, '
+                      'name the startup module and the Flask object or factory it uses. Check its route registrations, and mark '
+                      'the route list incomplete if you cannot confirm them before accepting the draft.']
+    lines.extend(_express_review(record, rel))
     if record.get('kept'):                          # committed values this run read differently, kept as written
         lines += [''] + list(record['kept'])
     rows = [n for n in record.get('to_confirm') or () if isinstance(n, dict) and isinstance(n.get('note'), str)]
@@ -688,6 +777,16 @@ def _parent(top, env, commit):
     return next((line[7:].strip() for line in raw.split('\n') if line.startswith('parent ')), None)
 
 
+def _ours(top, env, commit):
+    """PROPOSAL-EDIT-KEPT-1: is `commit` one of Assure's own, its author and its committer both BOT (the identity
+    `propose` writes on every commit it makes)? Read from the object itself, so a one-deep fetch reads it too. It reads
+    the branch tip alone (FETCH_HEAD^{commit}): a later commit by github-actions[bot] (another workflow) on top of a
+    customer's commit hides it, and the run rebuilds over both."""
+    raw = (_git(top, env, 'cat-file', 'commit', commit) or b'').decode('utf-8', 'replace').split('\n\n', 1)[0]
+    who = [re.match(r'(?:author|committer) (.*) <([^>]*)> ', line) for line in raw.split('\n')]
+    return [(m.group(1), m.group(2)) for m in who if m] == [BOT, BOT]
+
+
 def _companion_section(path, rel):
     """Issue #5547: the short section of a file committed with the draft at `rel`, so `_named` names it."""
     return '%s\n\n`%s` is committed with `%s`; edit it on this branch.\n' % (_SECTION % path, path, rel)
@@ -702,13 +801,20 @@ def pull_request_body(record, rel, source='this repository', kept=(), lead=None,
     `rel`'s. Issue #5547: `companions` names the files committed with `rel`, each given a short section after those."""
     paths = [rel] + ([] if starter is None else [STARTER_PATH]) + sorted(companions)
     what = paths[0] if len(paths) == 1 else '%s and %s' % (', '.join(paths[:-1]), paths[-1])
-    head = ('Read each draft and edit any field that is wrong, on this branch. %s This run is proposing %s; merging the '
-            'pull request commits %s.\n' % (NEVER_COMMITS, what, 'it' if len(paths) == 1 else 'them'))  # issue #3153
+    head = ('Read each draft and edit any field that is wrong, on this branch. %s %s This run is proposing %s; merging '
+            'the pull request commits %s.\n' % (EDITS_KEPT, NEVER_COMMITS, what, 'it' if len(paths) == 1 else 'them'))
     tail = ([] if starter is None else [starter_section(starter)]) + [_companion_section(p, rel)
                                                                     for p in sorted(companions)]
     return '\n'.join([head, APPROVE_AND_RUN + '\n'] + list(kept) + [_section(record, rel, source, lead)] + tail)
 
 
+# PROPOSAL-EDIT-KEPT-1: a commit on the branch that Assure did not make is the customer's edit; it is never pushed over
+EDITS_KEPT = ('Your edits are kept while this pull request is open: if the latest commit on this branch was not made '
+              'by Assure (github-actions[bot]), later runs leave this branch and pull request unchanged and put any '
+              'newer draft in the job summary only (compare before merging; closing this pull request lets the next '
+              'run rebuild the branch and replace unmerged draft edits).')
+EDIT_KEPT = ('latest commit %s on %s was not made by Assure, so pull request #%d and its branch stay unchanged; compare '
+             "this run's draft before merging, or close it to let the next run replace draft edits")
 PUSH_REFUSED = 'the push to'      # issue #2934: the observed profile reads a refused push as `contents: read`
 NO_CHECKOUT = 'not proposed: this job has no checkout; add actions/checkout before the Assure step'   # #7373
 # issue #7371: a 403 from POST /pulls once the branch is on origin; `contents: write` is never the cause named there
@@ -759,7 +865,10 @@ def propose(top, rel, data, record, env, scratch, github, title=TITLE, source='t
     Issue #4395: `starter` (bytes) is also written at STARTER_PATH in the same commit when the base branch's tip has no
     file there; when the proposal branch already carries that file, its bytes are kept (the customer's edits on the
     branch); the result's `starter` says whether the proposal carries it. Issue #5547: a companion at `rel`, or at
-    STARTER_PATH when `starter` is passed, is not committed (the draft and the starter own those paths)."""
+    STARTER_PATH when `starter` is passed, is not committed (the draft and the starter own those paths).
+    PROPOSAL-EDIT-KEPT-1: while its pull request is open, a branch whose tip Assure did not make (`_ours`) is the
+    customer's edit: nothing is pushed or patched, and the Refusal (EDIT_KEPT) is the run's one notice; the caller shows
+    this run's draft in the job summary as it does for any draft it did not propose."""
     if github is None:
         raise _missing('no workflow token reached the Action')
     companions = {path: bytes(b) for path, b in (companions or {}).items()
@@ -795,6 +904,8 @@ def propose(top, rel, data, record, env, scratch, github, title=TITLE, source='t
     existing = None
     if _fetch(top, env, branch):
         existing = (_git(top, env, 'rev-parse', '--verify', 'FETCH_HEAD^{commit}') or b'').decode().strip() or None
+    if existing and open_pr is not None and not _ours(top, env, existing):     # PROPOSAL-EDIT-KEPT-1: never pushed over
+        raise Refusal('bad_input', EDIT_KEPT % (existing[:12], branch, open_pr['number']))
     # issue #2927: the branch carries every profile's draft; one still on the current base tip is the seed, so a second
     # drafter adds its file and keeps the first (a branch on an older base tip restarts from the base tip, and so does
     # one carrying a file its open pull request's body does not name, as a #2435 proposal from before #2927 does)
@@ -901,16 +1012,18 @@ def commit_markdown(env, branch, rel, data):
     return '\n[Commit this draft](%s) at `%s` (GitHub opens its commit form with the file filled in).\n' % (url, rel)
 
 
-def summary_markdown(record, rel, proposed, source='the repository', defaulted=()):
+def summary_markdown(record, rel, proposed, source='the repository', defaulted=(), *, checked=True):
     """The job summary's section for an unaccepted draft: what it is, where it was proposed, the fields to confirm,
     and (issue #3969) each READ_ORDER field in `defaulted` the draft left to its default, in the customer's words
     (FIELD_WORDS; issue #3118), with what it reads."""
+    opening = 'This check ran on a declaration drafted from' if checked else 'Assure drafted a declaration from'
     out = ['', '### Declaration: %s' % BOUNDED, '',
-           'This check ran on a declaration drafted from %s (`%s`). %s' % (source, rel, proposed), '',
+           '%s %s (`%s`). %s' % (opening, source, rel, proposed), '',
            '| Field to confirm | Read at |', '| --- | --- |']
     for label, at in _confirm_rows(record):
         out.append('| %s | %s |' % (label, ', '.join(at) if record.get('stack') != STACK else
                                     ', '.join('not read from the code' if a == 'unread' else a for a in at)))
+    out.extend(_express_review(record, rel))
     rows = [f for f in READ_ORDER if f in defaulted]
     if rows:
         out += ['', 'Assure could not find these in the code; the check read each at its default. Add one to `%s` '
@@ -958,10 +1071,10 @@ def next_step(unread, rel, proposed=True, number=None):
     `number`, to review and merge; else the draft in full in the job summary), and that no rule was checked yet. An
     empty `unread` (issue #3969: the refusal names no field the draft left out) asks to correct what Assure read."""
     if unread:
-        what, fix, at = ('No rule was checked yet: in the code, Assure could not find %s.' % _join(plain_words(unread)),
+        what, fix, at = ('No rule was decided yet: in the code, Assure could not find %s.' % _join(plain_words(unread)),
                          'add what it could not find', 'to')
     else:       # issue #3969 (REFUTATION-r5 MEDIUM-2): the refusal names no field the draft left out
-        what, fix, at = ('No rule was checked yet: the check could not use a value Assure read from the code.',
+        what, fix, at = ('No rule was decided yet: the check could not use a value Assure read from the code.',
                          'correct what it read', 'in')
     if not proposed:
         return ('%s Assure could not open its pull request, so the draft is in full in the job summary; %s %s `%s`, '
