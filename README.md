@@ -35,7 +35,14 @@ After the data yes and before handing back, use the registered MCP server to run
 
 MCP excludes `.env` and credential files, refuses recognized GitHub tokens and private keys in inputs, and never uses GitHub CLI credentials. GitHub Actions OIDC stays in the runner.
 
-To use these account endpoints, sign in with GitHub and use your account's API access. Eligible charges can draw from the shared starter credit. Add prepaid credit when needed. To switch the registered local MCP server to account access, remove `--keyless` and configure its `ASSURE_API_KEY` in the local agent environment.
+To use these account endpoints, sign in with GitHub and use your account's API access. Eligible charges can draw from the shared starter credit. Add prepaid credit when needed. To persist your key once across all local projects (MCP and pre-commit) and wire any GitHub repository in two lines:
+
+```sh
+python3.14 -I -B "$ASSURE_MCP_ARCHIVE" login
+gh secret set ASSURE_API_KEY < "$HOME/.config/openpremise/api_key"
+```
+
+You can also pass `ASSURE_API_KEY` directly in your local agent environment.
 
 ## What a check claims
 
@@ -61,9 +68,21 @@ You need:
 
 Rotate a stored key with `POST /v1/keys/rotate` during its rotation window; a GitHub sign-in key lasts at most an hour and never rotates, and you can revoke stored keys on your account page.
 
-The smallest job, for files you collected and committed in `collected/`; put it under `jobs:` in your workflow:
+The smallest job, for files you collected and committed in `collected/`, running continuously on every push and pull request (with in-flight runs cancelled per ref and one sticky pull request summary comment); put this in `.github/workflows/assure.yml`:
 
 ```yaml
+on:
+  push:
+  pull_request:
+
+concurrency:
+  group: assure-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
   assure:
     runs-on: ubuntu-latest
     permissions:
@@ -85,6 +104,14 @@ The smallest job, for files you collected and committed in `collected/`; put it 
           api-url: https://api.openpremise.com
           artefacts: collected
 ```
+
+To catch `DISPROVEN` locally before `git push`, add a 1-line `pre-commit` hook:
+
+```sh
+printf '#!/bin/sh\npython3.14 -I -B assure-mcp.pyz check --diff HEAD --repo . --api-url https://api.openpremise.com\n' > .git/hooks/pre-commit && chmod +x .git/hooks/pre-commit
+```
+
+When `ASSURE_API_KEY` (`api-key`) and `requirements.md` are present on a Pro account, the Action automatically runs continuous shadow formalisation against `requirements.md` using your unified prepaid balance (no separate formalisation budget is needed), caches unchanged relevant commits at `$0.00`, and surfaces shadow verdicts with a 1-line status footer in the Check Run and pull request comment. If prepaid credit is exhausted (`402 credit_exhausted`), deterministic checks still report cleanly and the footer links to `https://openpremise.com/billing`; on free accounts (`403 tier_required`), deterministic checks succeed cleanly with no error.
 
 Keep `contents: read` beside `id-token: write`: naming one permission sets the others to none. Your Assure account is your GitHub owner, on the Free plan the first time it signs in, and each run gets a key that lives for that run only.
 

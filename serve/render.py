@@ -780,7 +780,8 @@ KEY_EXPIRY_LINE = ('Your API key expires on %s (UTC). Rotate it before then: ask
 def key_expiry_line(expires, now=None):
     """The one warning line for a key whose `expires` (ISO `...Z`) is within KEY_WARNING_DAYS of `now`, else None."""
     try:
-        at = datetime.datetime.strptime(expires, '%Y-%m-%dT%H:%M:%SZ').replace(tzinfo=datetime.timezone.utc)
+        pattern = '%Y-%m-%dT%H:%M:%S.%fZ' if '.' in expires else '%Y-%m-%dT%H:%M:%SZ'
+        at = datetime.datetime.strptime(expires, pattern).replace(tzinfo=datetime.timezone.utc)
     except (TypeError, ValueError):
         return None
     now = now or datetime.datetime.now(datetime.timezone.utc)

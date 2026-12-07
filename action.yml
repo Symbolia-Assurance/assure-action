@@ -1,7 +1,9 @@
-# Assure: collects PostgreSQL facts in the customer's runner, sends them to the hosted Assure API over TLS with the
-# customer's key, and writes the verdict the API returns. The check runs on Symbolia's server. Inputs reach entry.py
-# through the environment only, the API key too (never on a command line); no expression appears inside the run
-# script. The actions used are GitHub's, pinned to a full sha: upload-artifact (it cannot fail the Action) and, in local mode, setup-python 3.14.
+# Assure: continuous per-commit assurance (`on: [push, pull_request]` with `concurrency: { group: assure-${{ github.ref }},
+# cancel-in-progress: true }`). Collects facts in the customer's runner, sends them to the hosted Assure API over TLS,
+# posts a native Check Run per commit SHA and upserts one sticky PR summary comment (`<!-- openpremise-assure-summary -->`),
+# and writes the verdict the API returns. Inputs reach entry.py through the environment only, the API key too (never on a
+# command line); no expression appears inside the run script. The actions used are GitHub's, pinned to a full sha:
+# upload-artifact (it cannot fail the Action) and, in local mode, setup-python 3.14.
 name: Assure check
 description: Check a PostgreSQL server against an Assure profile. Collects in your runner, checks on the Assure API, writes a verdict file.
 author: Symbolia
@@ -12,7 +14,7 @@ inputs:
     required: false
     default: api
   api-key:
-    description: Your Assure API key, from a secret such as secrets.ASSURE_API_KEY. Leave it empty when the job has id-token write permission; the Action then signs in with the workflow's GitHub identity.
+    description: Your Assure API key, from a secret such as secrets.ASSURE_API_KEY (or the ASSURE_API_KEY environment variable). Leave it empty when the job has id-token write permission; the Action then signs in with the workflow's GitHub identity. On Pro accounts with requirements.md, the Action runs continuous shadow formalisation automatically from your unified prepaid balance (no separate formalisation budget to configure); unchanged commits hit cache at $0.00, low credit pauses formalisation cleanly with a billing link, and free accounts succeed with no error.
     required: false
     default: ''
   api-url:

@@ -751,6 +751,11 @@ def _release_tag(env):
 
 
 PR_EVENTS = ('pull_request',)              # the event the docs name for the comment
+CHECK_RUN_EVENTS = ('push', 'check_suite', 'pull_request')
+CHECK_RUN_NAME = 'OpenPremise Assure'
+STICKY_SUMMARY_MARKER = '<!-- openpremise-assure-summary -->'
+_ZERO_SHA = '0' * 40
+_SHA40 = re.compile(r'^[0-9a-f]{40}$')
 LINT_RED_EVENTS = ('pull_request', 'pull_request_target')
 PR_COMMENT_NOTICE = ('the pull request comment was not posted: GitHub answered 403. To have it posted, add '
                      '`pull-requests: write` under the job\'s `permissions:` (keep `contents: read` beside it)')
@@ -833,8 +838,138 @@ def _superseded_pr_comment(body):
             + body + '\n</details>\n')
 
 
+SHADOW_BILLING_URL = 'https://openpremise.com/billing'
+_SHADOW_META_BASENAMES = frozenset({
+    'COLLECTION-SIDECAR.json', 'REPOSITORY.json', 'LOOKED.json', 'LIBRARY-VERSIONS.json', 'SCOPE.json',
+})
+
+
+def shadow_inline_files(collected_files):
+    """Extract UTF-8 repo-relative {'path': '<utf8-text>'} from collected bundle files for ZDR shadow formalisation."""
+    if not isinstance(collected_files, dict) or not collected_files:
+        return {}
+    repo_prefix = 'raw/repository/'
+    has_repo = any(isinstance(k, str) and k.startswith(repo_prefix) for k in collected_files)
+    out = {}
+    for name, raw in collected_files.items():
+        if not isinstance(name, str):
+            continue
+        if has_repo:
+            if not name.startswith(repo_prefix):
+                continue
+            rel = name[len(repo_prefix):]
+        elif name.startswith('raw/'):
+            rel = name[4:]
+            if rel in _SHADOW_META_BASENAMES:
+                continue
+        else:
+            rel = name
+        if not rel or rel.startswith('/') or '\\' in rel:
+            continue
+        try:
+            text = bytes(raw).decode('utf-8') if isinstance(raw, (bytes, bytearray)) else str(raw)
+        except UnicodeDecodeError:
+            continue
+        out[rel] = text
+    return out
+
+
+def shadow_formalisation_footer(shadow_state, requirements_file='requirements.md'):
+    """Return the crisp 1-line Pro continuous formalisation footer for Check Runs and PR comments."""
+    if not isinstance(shadow_state, dict):
+        return ''
+    req_name = str(requirements_file or 'requirements.md').strip() or 'requirements.md'
+    status = shadow_state.get('status')
+    if status == 'ok':
+        if shadow_state.get('cached') is True:
+            return 'OpenPremise Pro · Continuous formalisation active against %s (cached · $0.00)' % req_name
+        charged = float(shadow_state.get('charged_usd') or 0.0)
+        return 'OpenPremise Pro · Continuous formalisation active against %s ($%.4f)' % (req_name, charged)
+    if status == 'credit_exhausted':
+        return ('OpenPremise Pro · Formalisation paused — top up prepaid credits at %s '
+                'to resume automatic formalisation against %s.') % (SHADOW_BILLING_URL, req_name)
+    return ''
+
+
+def shadow_requirements_markdown(shadow_state, requirements_file='requirements.md'):
+    """Render shadow requirement verdicts as compact Markdown bullets (empty if none)."""
+    if not isinstance(shadow_state, dict) or shadow_state.get('status') not in ('ok', 'credit_exhausted'):
+        return ''
+    rows = shadow_state.get('requirements')
+    if not isinstance(rows, list) or not rows:
+        return ''
+    req_name = str(requirements_file or 'requirements.md').strip() or 'requirements.md'
+    lines = ['### Continuous formalisation (`%s`)' % render.esc(req_name), '']
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        st = render.esc(str(row.get('status') or 'NOT ESTABLISHED'))
+        sentence = render.esc(str(row.get('sentence') or '').strip())
+        if sentence:
+            lines.append('- **%s** — %s' % (st, sentence))
+        else:
+            lines.append('- **%s**' % st)
+    return '\n'.join(lines)
+
+
+def shadow_formalisation_markdown(shadow_state, requirements_file='requirements.md'):
+    """Render shadow requirement verdicts plus the crisp 1-line Pro footer."""
+    reqs_md = shadow_requirements_markdown(shadow_state, requirements_file)
+    footer = shadow_formalisation_footer(shadow_state, requirements_file)
+    if reqs_md and footer:
+        return '\n%s\n\n%s\n' % (reqs_md, footer)
+    if footer:
+        return '\n%s\n' % footer
+    return ''
+
+
+def run_shadow_formalisation(client, check_id, requirements_text, collected_files=None):
+    """Run zero-friction automatic Pro shadow formalisation; never fails core deterministic checks."""
+    if not check_id or not isinstance(requirements_text, str) or not requirements_text.strip():
+        return None
+    fn = getattr(client, 'shadow_formalisation', None)
+    if not callable(fn):
+        return None
+    inline = shadow_inline_files(collected_files) if collected_files else {}
+    try:
+        doc = fn(check_id, requirements_text, files=inline or None)
+    except Refusal as e:
+        if e.outcome in ('credit_exhausted', 'allowance_exhausted') or e.detail.get('status') == 402:
+            return {'status': 'credit_exhausted', 'outcome': e.outcome, 'formalisation_paused': True,
+                    'billing_url': e.detail.get('billing_url') or SHADOW_BILLING_URL}
+        if e.outcome in ('tier_required', 'tier_excludes') or e.detail.get('status') == 403:
+            return None
+        return None
+    except Exception:
+        return None
+    if not isinstance(doc, dict) or not isinstance(doc.get('requirements'), list):
+        return None
+    if doc.get('formalisation_paused') is True and doc.get('reason') == 'credit_exhausted':
+        return {
+            'status': 'credit_exhausted',
+            'outcome': 'credit_exhausted',
+            'formalisation_paused': True,
+            'billing_url': doc.get('billing_url') or SHADOW_BILLING_URL,
+            'requirements': list(doc['requirements']),
+            'cached': bool(doc.get('cached')),
+            'charged_usd': float(doc.get('charged_usd') or 0.0),
+            'content_digest': doc.get('content_digest'),
+            'source_scope': doc.get('source_scope'),
+        }
+    return {
+        'status': 'ok',
+        'requirements': list(doc['requirements']),
+        'cached': bool(doc.get('cached')),
+        'charged_usd': float(doc.get('charged_usd') or 0.0),
+        'content_digest': doc.get('content_digest'),
+        'source_scope': doc.get('source_scope'),
+        'model': doc.get('model'),
+        'llm_calls': int(doc.get('llm_calls') or 0),
+    }
+
+
 def post_pr_comment(env, verdict, github, tree=None, tree_bases=(), body=None, lead=None, setup=False, report=None,
-                    verdict_file=None, plan=(), pg_starter=False):
+                    verdict_file=None, plan=(), pg_starter=False, shadow=None):
     """Issue #2189: on a pull_request event, post `render.pr_comment_markdown(verdict)` as one comment on the pull
     request, or update in place the Assure comment that carries this profile/job's `_pr_comment_marker` owner line
     (#2566; the first 1000 comments are looked through). The first line stays `render.PR_COMMENT_MARKER`. An unowned
@@ -861,12 +996,24 @@ def post_pr_comment(env, verdict, github, tree=None, tree_bases=(), body=None, l
             body = body.rstrip() + '\n\n---\n\n' + render.PR_OPENPREMISE_FOOTER
         body = '%s\n%s\n' % (render.PR_COMMENT_MARKER, body)
     else:
+        req_file = render.pr_requirements_file(requirements_named(env), env.get('GITHUB_WORKSPACE'))
         body = render.pr_comment_markdown(verdict, commit=_head_commit(env), repository=repo, tree=tree,
-                                          tree_bases=tree_bases, requirements_file=render.pr_requirements_file(
-                                              requirements_named(env), env.get('GITHUB_WORKSPACE')), setup=setup,
+                                          tree_bases=tree_bases, requirements_file=req_file, setup=setup,
                                           plan=plan, pg_starter=pg_starter)
         body = render.pr_with_report(body, report, verdict, verdict_file)
         body = with_lead(body, lead)      # the plan's app subset: what was checked leads the comment
+    if shadow is not None:
+        req_label = render.pr_requirements_file(requirements_named(env), env.get('GITHUB_WORKSPACE')) or REQUIREMENTS_FILE
+        shadow_reqs = shadow_requirements_markdown(shadow, req_label)
+        shadow_foot = shadow_formalisation_footer(shadow, req_label)
+        if shadow_reqs:
+            head, sep, tail = body.rpartition('\n---\n')
+            body = '%s\n\n%s\n---\n%s' % (head.rstrip('\n'), shadow_reqs, tail) if sep else (
+                body.rstrip('\n') + '\n\n' + shadow_reqs + '\n')
+        if shadow_foot:
+            head, sep, tail = body.rpartition('\n<sub>')
+            body = '%s\n\n%s\n\n<sub>%s' % (head.rstrip('\n'), shadow_foot, tail) if sep else (
+                body.rstrip('\n') + '\n\n' + shadow_foot + '\n')
     owner = _pr_comment_marker(env, verdict)
     body = _with_owner(body, owner)       # line 1 stays render.PR_COMMENT_MARKER: the comment contracts read it
     root = '/repos/%s/issues' % repo
@@ -911,6 +1058,79 @@ def post_pr_comment(env, verdict, github, tree=None, tree_bases=(), body=None, l
             raise Refusal('api_error', 'the current pull request comment was %s; the legacy Assure reading could '
                           'not be marked superseded (GitHub answered %d)' % (result, status), status=status, **context)
     return result
+
+
+def post_check_run(env, verdict, github, *, name=CHECK_RUN_NAME, summary=None, head_sha=None,
+                   shadow=None, requirements_file='requirements.md'):
+    """Post or update a native GitHub Check Run keyed to exact `head_sha` on push/check_suite/pull_request."""
+    event = str(env.get('GITHUB_EVENT_NAME') or '').strip()
+    if head_sha is None and event not in CHECK_RUN_EVENTS:
+        return None
+    repo = str(env.get('GITHUB_REPOSITORY') or '').strip()
+    sha = str(head_sha if head_sha is not None else _head_commit(env) or '').strip().lower()
+    if not re.fullmatch(r'[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+', repo) or not _SHA40.fullmatch(sha) or sha == _ZERO_SHA:
+        return None
+    outcome = str((verdict or {}).get('outcome') or '').strip().lower() if isinstance(verdict, dict) else ''
+    if outcome in ('fails', 'disproven', 'failed'):
+        conclusion, title = 'failure', 'Assure: requirement disproven'
+    elif outcome in ('holds', 'ok', 'pass', 'passed', 'no_verdict'):
+        conclusion, title = 'success', 'Assure: holds within submitted scope'
+    else:
+        conclusion, title = 'neutral', 'Assure: not established'
+    summary_text = summary if isinstance(summary, str) and summary.strip() else title
+    if shadow is not None:
+        shadow_md = shadow_formalisation_markdown(shadow, requirements_file)
+        if shadow_md and shadow_formalisation_footer(shadow, requirements_file) not in summary_text:
+            summary_text = summary_text.rstrip('\n') + '\n' + shadow_md
+    body = {
+        'name': name,
+        'head_sha': sha,
+        'status': 'completed',
+        'conclusion': conclusion,
+        'output': {'title': title, 'summary': summary_text},
+    }
+    status, resp = github.call('POST', '/repos/%s/check-runs' % repo, body)
+    if not 200 <= status < 300:
+        raise Refusal('api_error', 'the check run could not be posted (GitHub answered %d)' % status, status=status)
+    return {'status': status, 'head_sha': sha, 'conclusion': conclusion,
+            'check_run_id': resp.get('id') if isinstance(resp, dict) else None}
+
+
+def upsert_sticky_pr_comment(env, summary_markdown, github, *, pull_number=None, marker=STICKY_SUMMARY_MARKER,
+                             shadow=None, requirements_file='requirements.md'):
+    """Upsert ONE single sticky PR summary comment keyed by `marker`, updating in-place on later commits."""
+    repo = str(env.get('GITHUB_REPOSITORY') or '').strip()
+    number = pull_number if (type(pull_number) is int and pull_number > 0) else _pull_number(env)
+    if not re.fullmatch(r'[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+', repo) or number is None:
+        return None
+    text = str(summary_markdown or '').strip()
+    if shadow is not None:
+        shadow_md = shadow_formalisation_markdown(shadow, requirements_file).strip()
+        if shadow_md and shadow_formalisation_footer(shadow, requirements_file) not in text:
+            text = (text + '\n\n' + shadow_md).strip()
+    body = text + '\n' if text.startswith(marker) else '%s\n%s\n' % (marker, text)
+    root = '/repos/%s/issues' % repo
+    existing_id = None
+    for page in range(1, PR_COMMENT_PAGES + 1):
+        status, found = github.call('GET', '%s/%d/comments?per_page=100&page=%d' % (root, number, page))
+        if not 200 <= status < 300:
+            raise Refusal('api_error', 'the pull request comment could not be read (GitHub answered %d)' % status, status=status)
+        items = found if isinstance(found, list) else []
+        for c in items:
+            if isinstance(c, dict) and type(c.get('id')) is int and marker in str(c.get('body') or '').splitlines():
+                existing_id = c['id']
+                break
+        if existing_id is not None or len(items) < 100:
+            break
+    if existing_id is not None:
+        status = github.call('PATCH', '%s/comments/%d' % (root, existing_id), {'body': body})[0]
+        if not 200 <= status < 300:
+            raise Refusal('api_error', 'the pull request comment could not be updated (GitHub answered %d)' % status, status=status)
+        return 'updated'
+    status = github.call('POST', '%s/%d/comments' % (root, number), {'body': body})[0]
+    if not 200 <= status < 300:
+        raise Refusal('api_error', 'the pull request comment could not be posted (GitHub answered %d)' % status, status=status)
+    return 'posted'
 
 
 # ---------- the release report (the Director, 18 Oct 2026: the launch customer journey) ----------
@@ -2044,7 +2264,10 @@ def main(env=None, *, root, argv=None, stdout=None, load_checker=None, pin_path=
     env = {**dict(env or {}), **flags}
     cwd = cwd or os.getcwd()
     check_id = secrets.token_hex(16)
-    raw_key = str(env.get('INPUT_API_KEY') or '')
+    raw_key = str(env.get('INPUT_API_KEY') or env.get('ASSURE_API_KEY') or '')
+    if not raw_key.strip() and env.get('GITHUB_ACTIONS') != 'true' and not env.get('ACTIONS_ID_TOKEN_REQUEST_URL') \
+            and (env.get('HOME') or env.get('XDG_CONFIG_HOME')):
+        raw_key = client_mod.resolve_api_key(env) or ''
     conn_text = str(env.get('INPUT_CONNECTION') or '')
     id_key = str(env.get('INPUT_IDENTITY_KEY') or '')
     pasted = (id_key, id_key.strip()) if id_key.strip() not in ('', http_identity.KEY_SOURCE) else ()
@@ -2106,7 +2329,7 @@ def main(env=None, *, root, argv=None, stdout=None, load_checker=None, pin_path=
              'goals': [], 'pg_proposal': None, 'observed_raw': None, 'pg_checkout': None, 'pg_checkout_rel': None,
              'requirements_text': [], 'tree': None, 'declared': None, 'kept_md': '', 'declared_accepted': False,
              'foreign_passed': None, 'foreign_named': False, 'declaration_context': None, 'pg_inventory': None,
-             'no_checkout': False, 'no_checkout_named': False}      # issue #7373
+             'no_checkout': False, 'no_checkout_named': False, 'shadow': None}      # issue #7373
 
     def finish_feedback():
         """After the primary file, summary and outputs: a feedback fault can change none of them."""
@@ -3065,7 +3288,28 @@ def main(env=None, *, root, argv=None, stdout=None, load_checker=None, pin_path=
                 state['report'] = scrub.refusal(e)
             except Exception as e:  # typed, never a traceback; the class name only
                 state['report'] = Refusal('api_error', 'the report request failed unexpectedly (%s)' % type(e).__name__)
+        req_text = upload.get('requirements') or (state['requirements_text'] or [None])[0]
+        plan_tier = (state.get('plan') or {}).get('tier') if isinstance(state.get('plan'), dict) else None
+        if raw_key.strip() and plan_tier == 'pro' and isinstance(req_text, str) and req_text.strip():
+            state['shadow'] = run_shadow_formalisation(client, verdict.get('check_id'), req_text, collected.files)
         return verdict, list(collected.ignored)
+
+    def check_run(verdict, summary_text=None):
+        """Post an explicit native GitHub Check Run on check_suite or when INPUT_POST_CHECK_RUN=true."""
+        ev = env.get('GITHUB_EVENT_NAME')
+        explicit = _plain(env, 'INPUT_POST_CHECK_RUN').lower() == 'true'
+        if not ((ev == 'check_suite' or (explicit and ev in CHECK_RUN_EVENTS))
+                and str(env.get('GITHUB_TOKEN') or '').strip()):
+            return
+        try:
+            post_check_run(env, verdict, GitHub(_plain(env, 'GITHUB_API_URL') or None,
+                                                str(env.get('GITHUB_TOKEN')).strip()), summary=summary_text)
+        except Refusal as e:
+            if e.detail.get('status') != 403:
+                say('::warning title=Assure check run::%s' % _cmd_data(scrub(e.reason)))
+        except Exception as e:
+            say('::warning title=Assure check run::%s' % _cmd_data(
+                'the check run failed unexpectedly (%s)' % type(e).__name__))
 
     def pr_comment(verdict, **kw):
         """Issue #2189: on a pull_request event with a workflow token, post or update the one Assure comment; never
@@ -3329,6 +3573,10 @@ def main(env=None, *, root, argv=None, stdout=None, load_checker=None, pin_path=
         except (OSError, ValueError) as w:
             say('::warning title=Assure::%s' % _cmd_data('the declaration proposal could not be written (%s)'
                                                          % type(w).__name__))
+    req_label = render.pr_requirements_file(requirements_named(env), env.get('GITHUB_WORKSPACE')) or REQUIREMENTS_FILE
+    shadow_md = shadow_formalisation_markdown(state.get('shadow'), req_label)
+    if shadow_md:
+        summary += shadow_md
     try:
         _append(env.get('GITHUB_STEP_SUMMARY'), summary)
     except OSError as w:
@@ -3339,7 +3587,8 @@ def main(env=None, *, root, argv=None, stdout=None, load_checker=None, pin_path=
     pr_comment(verdict, tree=pr_tree(verdict, state['tree']),
                tree_bases=(DEFAULT_URL,) + ((client.base,) if getattr(client, 'base', None) else ()), lead=subset_lead,
                report=state['report'] if state['report_on'] is True else None, verdict_file=out_path.name,
-               plan=footer_plan, pg_starter=bool(proposal_md))
+               plan=footer_plan, pg_starter=bool(proposal_md), shadow=state.get('shadow'))
+    check_run(verdict, summary_text=summary)
     for line in notes:
         say(line)
     name_passed()                                      # issue #3861: after the verdict's notices

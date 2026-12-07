@@ -60,11 +60,12 @@ Create `.github/workflows/assure.yml`:
 name: Assure
 
 on:
-  pull_request:
   push:
-    branches:
-      - main
-  workflow_dispatch:
+  pull_request:
+
+concurrency:
+  group: assure-${{ github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: read

@@ -95,10 +95,12 @@ A data no permits no sending workflow. With consent, push this workflow. Once th
 name: Assure
 
 on:
-  pull_request:
   push:
-    branches:
-      - main
+  pull_request:
+
+concurrency:
+  group: assure-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   assure:
@@ -114,6 +116,27 @@ jobs:
           report: true
           # requirements: requirements.md   # the default
 ```
+
+## Local login and pre-commit hook
+
+Save your API key once across all local projects (mode `0600` at `$HOME/.config/openpremise/api_key`) and wire GitHub Actions in two lines:
+
+```sh
+python3.14 -I -B assure-mcp.pyz login
+gh secret set ASSURE_API_KEY < "$HOME/.config/openpremise/api_key"
+```
+
+To catch `DISPROVEN` locally before `git push`, install this 1-line hook:
+
+```sh
+printf '#!/bin/sh\npython3.14 -I -B assure-mcp.pyz check --diff HEAD --repo . --api-url https://api.openpremise.com\n' > .git/hooks/pre-commit && chmod +x .git/hooks/pre-commit
+```
+
+## Composable skills
+
+- `skills/decompile-tests/SKILL.md` (reverse-compile test suites into `requirements.md` functional claims)
+- `skills/formalise-requirements/SKILL.md` (synthesize deterministic shadow models and `.oppack` specifications gated fail-closed)
+- `skills/maintain-assurance/SKILL.md` (per-commit deterministic-first continuous assurance with incremental formalisation)
 
 The first run opens `Assure: proposed intent — review and merge to accept` or shows the summary draft. **Approve and run** in Conversation is a human action. Return the pull request link, first Assure comment line and local result, then stop. Never merge.
 

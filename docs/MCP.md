@@ -123,7 +123,7 @@ The Action's manifest and withholding logic runs before either a proposal or a c
 
 ## Hosting settings
 
-Set `ASSURE_ANONYMOUS_CHECKS=1` on the API process to admit the anonymous trial. The installation admits up to 10,000 checks and 5,000 proposals per day, with at most 25 of each per source address (an IPv6 /64 network counts as one address). Reads are limited to 120 per minute per address and 2,400 per minute per installation. Quotas survive a restart. The existing access controls apply to other routes.
+Set `ASSURE_ANONYMOUS_CHECKS=1` on the API process to admit the anonymous trial. The installation admits up to 1,000,000 checks and 5,000 proposals per day, with at most 25 of each per source address (an IPv6 /64 network counts as one address; source addresses inside verified cloud-connector CIDRs admit up to 5,000 checks per day per IP or /64, configurable via `ASSURE_KEYLESS_CLOUD_CIDRS`). Reads are limited to 120 per minute per address and 2,400 per minute per installation. Quotas survive a restart. The existing access controls apply to other routes.
 
 For an existing device issuer on the API origin, set `ASSURE_DEVICE_AUTHORIZATION_PATH`, `ASSURE_DEVICE_TOKEN_PATH` and `ASSURE_DEVICE_CLIENT_ID` in the MCP environment. The token endpoint must return an Assure account key. The MCP connection keeps that key in process. Running the CLI with `--connect` waits for device approval and saves the resulting key in the file `ASSURE_KEY_FILE` names, or else in `~/.config/openpremise/credentials`.
 

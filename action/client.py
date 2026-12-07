@@ -70,14 +70,18 @@ import datetime
 import hashlib
 import http.client
 import json
+import os
 import re
 import secrets
 import ssl
+import stat
+import sys
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
 from dataclasses import dataclass, field
+from pathlib import Path
 
 from serve import bundle, is_development
 from serve.outcomes import EARLIER_API, OUTCOMES, UNBOUND, UPGRADE_URL, Refusal
@@ -120,6 +124,98 @@ _JWT_RE = re.compile(r'[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+')
 _ASSURE_KEY_RE = KEY_RE  # issue #1819: serve/secrets.py holds the one key pattern
 _ISO_Z_RE = re.compile(r'[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z')
 _GH_ACCOUNT_RE = re.compile(r'gh-[a-z0-9][a-z0-9-]{0,59}')
+API_KEY_DIR_NAME = 'openpremise'
+API_KEY_FILE_NAME = 'api_key'
+
+
+def api_key_path(env=None, home=None):
+    """Default user-local API key path: `${XDG_CONFIG_HOME:-$HOME/.config}/openpremise/api_key`."""
+    mapping = os.environ if env is None else env
+    xdg = str(mapping.get('XDG_CONFIG_HOME') or '').strip()
+    if xdg:
+        return Path(xdg).expanduser() / API_KEY_DIR_NAME / API_KEY_FILE_NAME
+    base = Path(home) if home is not None else Path(mapping.get('HOME') or Path.home()).expanduser()
+    return base / '.config' / API_KEY_DIR_NAME / API_KEY_FILE_NAME
+
+
+def resolve_api_key(env=None, home=None, *, warn=None):
+    """Resolve an Assure API key across projects:
+    1. `ASSURE_API_KEY` environment variable (if non-empty).
+    2. `${XDG_CONFIG_HOME:-$HOME/.config}/openpremise/api_key` (regular file, `O_NOFOLLOW`, stripped of `\\r\\n`).
+    3. `None` (keyless mode).
+    """
+    mapping = os.environ if env is None else env
+    direct = str(mapping.get('ASSURE_API_KEY') or '').strip()
+    if direct:
+        return direct
+    path = api_key_path(env=mapping, home=home)
+    flags = os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_NONBLOCK', 0)
+    try:
+        fd = os.open(path, flags)
+    except FileNotFoundError:
+        return None
+    except OSError:
+        if callable(warn):
+            warn('Ignoring unreadable or symlinked API key file: %s\n' % path)
+        return None
+    try:
+        with os.fdopen(fd, 'rb') as src:
+            st = os.fstat(src.fileno())
+            if not stat.S_ISREG(st.st_mode):
+                return None
+            if hasattr(os, 'getuid') and st.st_uid != os.getuid():
+                return None
+            if st.st_mode & 0o077:
+                msg = 'Warning: %s has loose permissions (%04o); run chmod 600 %s\n' % (
+                    path, stat.S_IMODE(st.st_mode), path)
+                if callable(warn):
+                    warn(msg)
+                else:
+                    sys.stderr.write(msg)
+            data = src.read(MAX_KEY + 64)
+    except OSError:
+        return None
+    try:
+        key = data.decode('utf-8').strip()
+    except UnicodeDecodeError:
+        return None
+    if not key or len(key) > MAX_KEY or not _KEY_OK.fullmatch(key):
+        return None
+    return key
+
+
+def save_api_key(key, env=None, home=None):
+    """Atomically persist `key` to `${XDG_CONFIG_HOME:-$HOME/.config}/openpremise/api_key` (dir 0o700, file 0o600)."""
+    cleaned = str(key or '').strip()
+    if not cleaned or len(cleaned) > MAX_KEY or not _KEY_OK.fullmatch(cleaned):
+        raise Refusal('bad_input', 'api-key must be one line of printable text')
+    path = api_key_path(env=env, home=home)
+    if path.is_symlink() or path.parent.is_symlink():
+        raise Refusal('bad_input', 'refusing to write api_key through a symbolic link')
+    if path.exists() and not path.is_file():
+        raise Refusal('bad_input', 'api_key target must be a regular file')
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    os.chmod(path.parent, 0o700)
+    tmp = path.parent / ('.api_key.%s.tmp' % secrets.token_hex(8))
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, 'O_NOFOLLOW', 0)
+    fd = os.open(tmp, flags, 0o600)
+    try:
+        try:
+            os.write(fd, (cleaned + '\n').encode('utf-8'))
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        os.chmod(tmp, 0o600)
+        if path.is_symlink():
+            raise Refusal('bad_input', 'refusing to write api_key through a symbolic link')
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+    return path
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -725,6 +821,22 @@ class Client:
                 or doc.get('check_id') != check_id or not isinstance(header, dict) \
                 or header.get('check_id') != check_id:
             raise Refusal('api_error', 'the API answered without the proof tree of this check')
+        return doc
+
+    def shadow_formalisation(self, check_id, requirements, files=None, *, auto_maintain=None):
+        """POST /v1/checks/{id}/formalisation?mode=shadow with requirements and optional ZDR inline files."""
+        if not isinstance(check_id, str) or not CHECK_ID_RE.fullmatch(check_id):
+            raise Refusal('bad_input', 'shadow formalisation needs the check id of a verdict')
+        payload = {'requirements': str(requirements)}
+        if files is not None:
+            payload['files'] = dict(files)
+        if auto_maintain is not None:
+            payload['auto_maintain'] = bool(auto_maintain)
+        body = bundle.dumps(payload)
+        status, doc = self._call('POST', '/v1/checks/%s/formalisation?mode=shadow' % check_id,
+                                 body, route='formalisation')
+        if status != 200 or not isinstance(doc, dict) or not isinstance(doc.get('requirements'), list):
+            raise Refusal('api_error', 'the API answered without a shadow formalisation record')
         return doc
 
     def report(self, check_id, *, allow_overage=False):
