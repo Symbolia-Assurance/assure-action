@@ -18,14 +18,14 @@ Keyless access excludes hosted formalisation jobs, OpenRouter chat and account u
 ## 1. Detect the stack
 
 - **A Flask, FastAPI or Django app:** the sign-in check, `python-auth-declared-model`. It never runs your code.
-- **A PostgreSQL database the app uses:** `postgresql-observed-baseline`, from a connection or a CI database. Committed `.assure/postgresql-declared-model.json` (the merged proposal) or `.assure/declaration.json` adds `postgresql-declared-model`: in `mode: api`, two checks charged. One check: `profile: postgresql-declared-model`, or commit neither. Skip to step 5.
+- **PostgreSQL:** `postgresql-observed-baseline` (connection or CI DB). Committed `.assure/postgresql-declared-model.json` or `.assure/declaration.json` adds `postgresql-declared-model` (two checks charged in `mode: api`; one check: `profile: postgresql-declared-model` or commit neither). Skip to step 5.
 - **Both:** Python first, then PostgreSQL.
 
-Review the stdlib HTTP draft. Write it if no constructor is found (references/python.md). Supabase cannot grant the collector's role. So this Action version cannot collect from a Supabase database.
+Review stdlib HTTP draft if no constructor found (references/python.md). Supabase cannot grant the collector role.
 
 ## 2. Ask, then send the setup draft request
 
-Select Python files except those in tests/, test/, migrations/, docs/, virtualenvs or vendor directories. Exclude test_x.py, x_test.py and conftest.py. Add dependencies per [DATA.md](DATA.md) and requirements.md if there is one. Count files and bytes. If the request would pass 6 MiB encoded, use the fallback after consent.
+Select Python files except those in tests/, test/, migrations/, docs/, virtualenvs or vendor directories. Exclude test_x.py, x_test.py and conftest.py. Add dependencies per [DATA.md](DATA.md) and requirements.md if there is one. Count files/bytes. If the request would pass 6 MiB encoded, use the fallback after consent.
 
 LIST: unguarded routes (method, path). Ask:
 
@@ -40,7 +40,7 @@ No: leave an unsent draft. Yes: POST this JSON to BASE/v1/setup, with no key. [T
  "files": {"raw/repository/<path>": "<base64 of the file>"}}
 ```
 
-A 404 (`not_found`): use the fallback at the end. A 400 (`bad_input`): fix what its reason names, then send again. A 429 (`rate_limited`): wait its Retry-After seconds, then retry. A 504 (`checker_timeout`): send again later.
+A 404 (`not_found`): use the fallback at the end. 400 (`bad_input`): fix its reason and resend. 429 (`rate_limited`): wait Retry-After seconds. 504 (`checker_timeout`): retry later.
 
 ## 3. Write what comes back
 
@@ -50,7 +50,7 @@ setup.requirements.text -> setup.requirements.path (requirements.md)
 setup.workflow.text     -> setup.workflow.path (.github/workflows/assure.yml)
 ```
 
-If setup.requirements is null, keep requirements.md. Add `report: true` and `api-url` with BASE if BASE is not the default. Set `report: false` to opt out. See DATA.md for requirements. Use your default branch. Never give the Assure job the name of a required status check.
+If setup.requirements is null, keep requirements.md. Add `report: true` and `api-url` with BASE if BASE is not the default. `report: false` opts out. See DATA.md. Use default branch. Never give the Assure job the name of a required status check.
 
 ## 4. Open the pull request
 
@@ -68,20 +68,18 @@ On a new branch, open a pull request with your own GitHub access. No repository 
 
 - **PostgreSQL only: the connection.** Show the read-only role and `ASSURE_PG_CONNECTION` commands (references/postgres.md, sections 2 and 3); they run them. Yes: read settings, roles and policies, never table contents. No: use CI or skip it.
 
-Use references/postgres.md, section 4, then step 4. For a private database, build from migrations in CI or pass the folder as `artefacts` in place of `connection` (references/postgres-local.md).
+Use references/postgres.md sec 4, then step 4. Private DB: build from CI migrations or pass `artefacts` (references/postgres-local.md).
 
-Ask nothing else. Use GitHub identity. For SHA pins, pin the commit `@v0` resolves to (references/running.md).
+Ask nothing else; use GitHub identity (SHA pins: references/running.md).
 
 ## 6. Every pull request gets a comment
 
-On success, the next pull request gets a comment from Assure headed "Assure: N rules broken by this change".
-
-If stopped, read the first line of its job summary.
+Next PR gets comment "Assure: N rules broken by this change". If stopped, read the job summary's first line.
 
 - **Red:** a broken rule.
 - **Yellow:** fix an unread setup and push again. Unread app code is Assure's gap: do not rewrite working code or silence the job. At most one more question: every gap of that run in one message, with the coverage note (references/agent.md). Send the summary's first line as feedback (references/feedback.md) on a yes, and tell the person.
 
-Never commit `mode: lint`: a lint run checks nothing. Never store keys or guess commits.
+Never commit `mode: lint`: a lint run checks nothing. Never echo keys or guess commits.
 
 ## Fallback: the setup draft is not served
 
@@ -117,28 +115,9 @@ jobs:
           # requirements: requirements.md   # the default
 ```
 
-## Local login and pre-commit hook
+First run opens `Assure: proposed intent — review and merge to accept` or summary draft. **Approve and run** in Conversation is human-only. Return PR link, first comment line and local result; stop. Never merge.
 
-Save your API key once across all local projects (mode `0600` at `$HOME/.config/openpremise/api_key`) and wire GitHub Actions in two lines:
-
-```sh
-python3.14 -I -B assure-mcp.pyz login
-gh secret set ASSURE_API_KEY < "$HOME/.config/openpremise/api_key"
-```
-
-To catch `DISPROVEN` locally before `git push`, install this 1-line hook:
-
-```sh
-printf '#!/bin/sh\npython3.14 -I -B assure-mcp.pyz check --diff HEAD --repo . --api-url https://api.openpremise.com\n' > .git/hooks/pre-commit && chmod +x .git/hooks/pre-commit
-```
-
-## Composable skills
-
-- `skills/decompile-tests/SKILL.md` (reverse-compile test suites into `requirements.md` functional claims)
-- `skills/formalise-requirements/SKILL.md` (synthesize deterministic shadow models and `.oppack` specifications gated fail-closed)
-- `skills/maintain-assurance/SKILL.md` (per-commit deterministic-first continuous assurance with incremental formalisation)
-
-The first run opens `Assure: proposed intent — review and merge to accept` or shows the summary draft. **Approve and run** in Conversation is a human action. Return the pull request link, first Assure comment line and local result, then stop. Never merge.
+1-step GitHub Pro setup: run `assure-mcp login` once if `$HOME/.config/openpremise/api_key` is absent (`0600`), push without printing (`gh secret set ASSURE_API_KEY < $HOME/.config/openpremise/api_key`), and use `Symbolia-Assurance/assure-action@v0` (`https://api.openpremise.com`, Hosted Pro Pass-2). Hook: `.git/hooks/pre-commit`.
 
 ## References
 

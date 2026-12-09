@@ -923,8 +923,8 @@ def shadow_formalisation_markdown(shadow_state, requirements_file='requirements.
     return ''
 
 
-def run_shadow_formalisation(client, check_id, requirements_text, collected_files=None):
-    """Run zero-friction automatic Pro shadow formalisation; never fails core deterministic checks."""
+def run_shadow_formalisation(client, check_id, requirements_text, collected_files=None, *, auto_maintain=True):
+    """Run zero-friction automatic Pro shadow formalisation (Pass 1 + Pass 2 auto_maintain); never fails core checks."""
     if not check_id or not isinstance(requirements_text, str) or not requirements_text.strip():
         return None
     fn = getattr(client, 'shadow_formalisation', None)
@@ -932,7 +932,10 @@ def run_shadow_formalisation(client, check_id, requirements_text, collected_file
         return None
     inline = shadow_inline_files(collected_files) if collected_files else {}
     try:
-        doc = fn(check_id, requirements_text, files=inline or None)
+        try:
+            doc = fn(check_id, requirements_text, files=inline or None, auto_maintain=bool(auto_maintain))
+        except TypeError:
+            doc = fn(check_id, requirements_text, files=inline or None)
     except Refusal as e:
         if e.outcome in ('credit_exhausted', 'allowance_exhausted') or e.detail.get('status') == 402:
             return {'status': 'credit_exhausted', 'outcome': e.outcome, 'formalisation_paused': True,
@@ -944,7 +947,8 @@ def run_shadow_formalisation(client, check_id, requirements_text, collected_file
         return None
     if not isinstance(doc, dict) or not isinstance(doc.get('requirements'), list):
         return None
-    if doc.get('formalisation_paused') is True and doc.get('reason') == 'credit_exhausted':
+    if doc.get('formalisation_paused') is True and (
+            doc.get('reason') == 'credit_exhausted' or doc.get('pause_reason') == 'credit_exhausted'):
         return {
             'status': 'credit_exhausted',
             'outcome': 'credit_exhausted',

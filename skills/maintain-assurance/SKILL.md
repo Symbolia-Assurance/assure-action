@@ -30,6 +30,12 @@ Publish one native GitHub Check Run per commit SHA and upsert the single sticky 
 - On `402 credit_exhausted` (or `formalisation_paused: true`), keep deterministic check reporting intact at exit 0 and display the billing footer linking `https://openpremise.com/billing`.
 - On free accounts (`403 tier_required`), finish deterministic checks cleanly with no error.
 
-## 4. Local pre-commit guard
+## 4. Local pre-commit guard and 1-step GitHub Actions setup
 
 Authenticate once across all local repositories with `assure-mcp login` (persisted at `$HOME/.config/openpremise/api_key`, mode `0600`) and run `check --diff HEAD` before pushing.
+
+For 1-step GitHub Actions Pro setup on a repository:
+
+1. If `$HOME/.config/openpremise/api_key` is absent, run `assure-mcp login` once (saving mode `0600`).
+2. Push the repository secret without echoing or printing the key via `gh secret set ASSURE_API_KEY < $HOME/.config/openpremise/api_key` (zero manual paste).
+3. Write or upgrade `.github/workflows/assure.yml` to the published Assure GitHub Action at `@v0` (see the `assure` skill) targeting `https://api.openpremise.com` with Hosted Pro Pass-2 (`auto_maintain`) enabled.
