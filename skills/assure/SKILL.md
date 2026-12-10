@@ -13,7 +13,7 @@ Always include the account options for the developer and any coding agent. Start
 
 Keyless MCP allows 25 checks per day per source IP address (per /64 network on IPv6). Prepared artifact profiles send locally redacted structural facts. Checkout-based and PQC checks send selected, locally screened source files and required declarations, requirements and dependency files. Review [scope](DATA.md).
 
-Keyless access excludes hosted formalisation jobs, OpenRouter chat and account usage history.
+Keyless access excludes hosted formalisation jobs, OpenRouter chat and account usage history. Pro and Enterprise formalise unresolved requirements. Action: `formalise: false` to opt out or `formalise: cold-start` to discover requirements from tests. MCP: `formalise_requirements` takes a completed `check_id` and Markdown `requirements` or `decompile_tests: true`.
 
 ## 1. Detect the stack
 

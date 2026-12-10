@@ -6,7 +6,7 @@ SERVE-001 U2).
 Every input arrives as an environment variable (INPUT_MODE, INPUT_API_KEY, INPUT_API_URL, INPUT_PROFILE,
 INPUT_ARTEFACTS, INPUT_CONNECTION, INPUT_COLLECTION_ROLE, INPUT_COLLECTION_PRIVILEGES, INPUT_DATA_DIR, INPUT_CONFIG_DIRS,
 INPUT_FAIL_ON, INPUT_ALLOW_PARTIAL, INPUT_SCOPE, INPUT_SCOPE_BINDING, INPUT_ACCEPTED_SCOPE_REF, INPUT_IDENTITY_KEY,
-INPUT_REPORT, INPUT_FEEDBACK, INPUT_ALLOW_OVERAGE, INPUT_REQUIREMENTS, INPUT_COMPILE_REQUIREMENTS, INPUT_FRESH_CHECK,
+INPUT_REPORT, INPUT_FEEDBACK, INPUT_ALLOW_OVERAGE, INPUT_REQUIREMENTS, INPUT_FORMALISE, INPUT_COMPILE_REQUIREMENTS, INPUT_FRESH_CHECK,
 INPUT_OUTPUT, INPUT_DECLARATION, INPUT_SEND_LOCK_FILES), with
 GITHUB_STEP_SUMMARY, GITHUB_OUTPUT and RUNNER_TEMP, and (serve-019) GITHUB_WORKSPACE, GITHUB_REPOSITORY and GITHUB_SHA
 for `requirements_upload`. Issue #1953: run from the source tree as `python3 -m action.entry --mode local --artefacts DIR
@@ -201,6 +201,7 @@ if __name__ == '__main__' and __spec__ is None:
 
 from action import client as client_mod, declaration_draft, http_identity, pqc, repository_manifest, withhold  # noqa: E402
 from action.client import CHECK_ID_RE, DEFAULT_URL, FEEDBACK_BODY_BYTES, FEEDBACK_LIMITS, LINT_SCHEMA, VERDICT_SCHEMA, Client, GitHub, allow_list, canonical_fail_on  # noqa: E402
+from action.client import STDLIB_PROFILE  # noqa: E402
 from serve import FLAGS, bundle, is_development, markers, proof_tree, render  # noqa: E402
 from serve.outcomes import OUTCOMES, Refusal, identity_declared_stack, identity_required_step, malformation  # noqa: E402
 FEEDBACK_LIST_NOTES = 10                         # issue #5569: the most notes one feedback input may hold
@@ -416,7 +417,7 @@ def scrub_process_env(environ):
 # on a command line is visible to every process on the host, so the three secret inputs are read from the environment only.
 FLAG_INPUTS = ('MODE', 'API_URL', 'PROFILE', 'ARTEFACTS', 'DECLARATION', 'COLLECTION_ROLE', 'COLLECTION_PRIVILEGES',
                'DATA_DIR', 'CONFIG_DIRS', 'FAIL_ON', 'ALLOW_PARTIAL', 'SCOPE', 'SCOPE_BINDING', 'ACCEPTED_SCOPE_REF',
-               'REPORT', 'FEEDBACK', 'ALLOW_OVERAGE', 'REQUIREMENTS', 'COMPILE_REQUIREMENTS', 'FRESH_CHECK', 'OUTPUT', 'SEND_PQC_FILES', 'PQC_FLOOR')
+               'REPORT', 'FEEDBACK', 'ALLOW_OVERAGE', 'REQUIREMENTS', 'FORMALISE', 'COMPILE_REQUIREMENTS', 'FRESH_CHECK', 'OUTPUT', 'SEND_PQC_FILES', 'PQC_FLOOR')
 SECRET_INPUTS = ('API_KEY', 'CONNECTION', 'IDENTITY_KEY')
 
 
@@ -839,39 +840,8 @@ def _superseded_pr_comment(body):
 
 
 SHADOW_BILLING_URL = 'https://openpremise.com/billing'
-_SHADOW_META_BASENAMES = frozenset({
-    'COLLECTION-SIDECAR.json', 'REPOSITORY.json', 'LOOKED.json', 'LIBRARY-VERSIONS.json', 'SCOPE.json',
-})
-
-
-def shadow_inline_files(collected_files):
-    """Extract UTF-8 repo-relative {'path': '<utf8-text>'} from collected bundle files for ZDR shadow formalisation."""
-    if not isinstance(collected_files, dict) or not collected_files:
-        return {}
-    repo_prefix = 'raw/repository/'
-    has_repo = any(isinstance(k, str) and k.startswith(repo_prefix) for k in collected_files)
-    out = {}
-    for name, raw in collected_files.items():
-        if not isinstance(name, str):
-            continue
-        if has_repo:
-            if not name.startswith(repo_prefix):
-                continue
-            rel = name[len(repo_prefix):]
-        elif name.startswith('raw/'):
-            rel = name[4:]
-            if rel in _SHADOW_META_BASENAMES:
-                continue
-        else:
-            rel = name
-        if not rel or rel.startswith('/') or '\\' in rel:
-            continue
-        try:
-            text = bytes(raw).decode('utf-8') if isinstance(raw, (bytes, bytearray)) else str(raw)
-        except UnicodeDecodeError:
-            continue
-        out[rel] = text
-    return out
+shadow_inline_files = client_mod.shadow_inline_files
+shadow_request_mode = client_mod.shadow_request_mode
 
 
 def shadow_formalisation_footer(shadow_state, requirements_file='requirements.md'):
@@ -885,6 +855,10 @@ def shadow_formalisation_footer(shadow_state, requirements_file='requirements.md
             return 'OpenPremise Pro · Continuous formalisation active against %s (cached · $0.00)' % req_name
         charged = float(shadow_state.get('charged_usd') or 0.0)
         return 'OpenPremise Pro · Continuous formalisation active against %s ($%.4f)' % (req_name, charged)
+    if status == 'failed':
+        return 'OpenPremise Pro · Continuous formalisation ended with %s.' % shadow_state['outcome']
+    if status == 'paused':
+        return 'OpenPremise Pro · Continuous formalisation is paused.'
     if status == 'credit_exhausted':
         return ('OpenPremise Pro · Formalisation paused — top up prepaid credits at %s '
                 'to resume automatic formalisation against %s.') % (SHADOW_BILLING_URL, req_name)
@@ -893,7 +867,7 @@ def shadow_formalisation_footer(shadow_state, requirements_file='requirements.md
 
 def shadow_requirements_markdown(shadow_state, requirements_file='requirements.md'):
     """Render shadow requirement verdicts as compact Markdown bullets (empty if none)."""
-    if not isinstance(shadow_state, dict) or shadow_state.get('status') not in ('ok', 'credit_exhausted'):
+    if not isinstance(shadow_state, dict) or shadow_state.get('status') not in ('ok', 'credit_exhausted', 'paused'):
         return ''
     rows = shadow_state.get('requirements')
     if not isinstance(rows, list) or not rows:
@@ -923,53 +897,63 @@ def shadow_formalisation_markdown(shadow_state, requirements_file='requirements.
     return ''
 
 
-def run_shadow_formalisation(client, check_id, requirements_text, collected_files=None, *, auto_maintain=True):
-    """Run zero-friction automatic Pro shadow formalisation (Pass 1 + Pass 2 auto_maintain); never fails core checks."""
-    if not check_id or not isinstance(requirements_text, str) or not requirements_text.strip():
+def run_shadow_formalisation(client, check_id, requirements_text, collected_files=None, *, auto_maintain=True,
+                             mode='shadow', progress=None):
+    """Render the independent Pro reading without applying it to core check policy."""
+    decompile = mode == 'cold-start'
+    if not check_id or (not decompile and
+                        (not isinstance(requirements_text, str) or not requirements_text.strip())):
         return None
     fn = getattr(client, 'shadow_formalisation', None)
     if not callable(fn):
         return None
     inline = shadow_inline_files(collected_files) if collected_files else {}
     try:
-        try:
-            doc = fn(check_id, requirements_text, files=inline or None, auto_maintain=bool(auto_maintain))
-        except TypeError:
-            doc = fn(check_id, requirements_text, files=inline or None)
+        if isinstance(client, Client) or mode != 'shadow':
+            doc = fn(check_id, '' if decompile else requirements_text, files=inline or None,
+                     auto_maintain=bool(auto_maintain), asynchronous=mode in ('async', 'cold-start'),
+                     decompile_tests=decompile, progress=progress)
+        else:
+            try:
+                doc = fn(check_id, requirements_text, files=inline or None, auto_maintain=bool(auto_maintain))
+            except TypeError:
+                doc = fn(check_id, requirements_text, files=inline or None)
     except Refusal as e:
         if e.outcome in ('credit_exhausted', 'allowance_exhausted') or e.detail.get('status') == 402:
             return {'status': 'credit_exhausted', 'outcome': e.outcome, 'formalisation_paused': True,
                     'billing_url': e.detail.get('billing_url') or SHADOW_BILLING_URL}
-        if e.outcome in ('tier_required', 'tier_excludes') or e.detail.get('status') == 403:
-            return None
+        if progress is not None:
+            progress('Continuous formalisation ended with %s.' % e.outcome)
+            return {'status': 'failed', 'outcome': e.outcome}
         return None
     except Exception:
+        if progress is not None:
+            progress('Continuous formalisation ended with api_error.')
+            return {'status': 'failed', 'outcome': 'api_error'}
         return None
     if not isinstance(doc, dict) or not isinstance(doc.get('requirements'), list):
         return None
-    if doc.get('formalisation_paused') is True and (
-            doc.get('reason') == 'credit_exhausted' or doc.get('pause_reason') == 'credit_exhausted'):
-        return {
-            'status': 'credit_exhausted',
-            'outcome': 'credit_exhausted',
-            'formalisation_paused': True,
-            'billing_url': doc.get('billing_url') or SHADOW_BILLING_URL,
-            'requirements': list(doc['requirements']),
-            'cached': bool(doc.get('cached')),
-            'charged_usd': float(doc.get('charged_usd') or 0.0),
-            'content_digest': doc.get('content_digest'),
-            'source_scope': doc.get('source_scope'),
-        }
-    return {
-        'status': 'ok',
+    charged = doc.get('charged_usd')
+    calls = doc.get('llm_calls')
+    paused = doc.get('formalisation_paused') is True
+    state = {
+        'status': 'paused' if paused else 'ok',
         'requirements': list(doc['requirements']),
-        'cached': bool(doc.get('cached')),
-        'charged_usd': float(doc.get('charged_usd') or 0.0),
+        'cached': doc.get('cached') is True,
+        'charged_usd': charged if type(charged) in (int, float) and 0 <= charged < 1e12 else 0.0,
         'content_digest': doc.get('content_digest'),
         'source_scope': doc.get('source_scope'),
         'model': doc.get('model'),
-        'llm_calls': int(doc.get('llm_calls') or 0),
+        'llm_calls': calls if type(calls) is int and calls >= 0 else 0,
     }
+    if paused:
+        state['formalisation_paused'] = True
+        if 'credit_exhausted' in (doc.get('reason'), doc.get('pause_reason')):
+            state.update(status='credit_exhausted', outcome='credit_exhausted',
+                         billing_url=doc.get('billing_url') or SHADOW_BILLING_URL)
+    if doc.get('cold_start_async_available') is True:
+        state['cold_start_async_available'] = True
+    return state
 
 
 def post_pr_comment(env, verdict, github, tree=None, tree_bases=(), body=None, lead=None, setup=False, report=None,
@@ -1555,6 +1539,9 @@ def checkout_profile(top, env):
 def _inputs(env, conn, conn_error, collect, collector_dir=None, cwd=None, is_mysql=False):
     profile_input = _plain(env, 'INPUT_PROFILE')
     profile = profile_input or DEFAULT_PROFILE
+    # The Python API row selects the pinned stdlib kernel from raw/declaration.json.
+    if profile == STDLIB_PROFILE:
+        profile = repository_manifest.PROFILE
     artefacts = _plain(env, 'INPUT_ARTEFACTS')
     declaration_text = _plain(env, 'INPUT_DECLARATION')
     has_conn = bool(str(env.get('INPUT_CONNECTION') or '').strip())
@@ -3267,6 +3254,10 @@ def main(env=None, *, root, argv=None, stdout=None, load_checker=None, pin_path=
         if state['pg_proposal'] is not None:
             pg_withheld()
         bundle.check_files(collected.files, allow, lim)        # nothing unlisted or oversize leaves the runner
+        if (_plain(env, 'INPUT_PROFILE') == STDLIB_PROFILE
+                and repository_manifest._declared_stack(collected.files.get(repository_manifest.DECLARATION))
+                != STDLIB_PROFILE):
+            raise Refusal('bad_input', 'python/stdlib-http needs a matching raw/declaration.json')
         extra = {'allow_partial': True} if inputs['allow_partial'] else {}
         extra.update(upload)
         if state['mode'] == 'lint':               # serve-043: the free pre-flight; nothing is submitted or charged
@@ -3292,10 +3283,17 @@ def main(env=None, *, root, argv=None, stdout=None, load_checker=None, pin_path=
                 state['report'] = scrub.refusal(e)
             except Exception as e:  # typed, never a traceback; the class name only
                 state['report'] = Refusal('api_error', 'the report request failed unexpectedly (%s)' % type(e).__name__)
-        req_text = upload.get('requirements') or (state['requirements_text'] or [None])[0]
+        req_text = upload.get('requirements')
         plan_tier = (state.get('plan') or {}).get('tier') if isinstance(state.get('plan'), dict) else None
-        if raw_key.strip() and plan_tier == 'pro' and isinstance(req_text, str) and req_text.strip():
-            state['shadow'] = run_shadow_formalisation(client, verdict.get('check_id'), req_text, collected.files)
+        shadow_mode = (
+            shadow_request_mode(state['formalise'], state.get('plan'), verdict, req_text)
+            if plan_tier == 'pro' or plan_tier == 'enterprise'
+            else None
+        )
+        if shadow_mode is not None:
+            state['shadow'] = scrub.deep(run_shadow_formalisation(
+                client, verdict.get('check_id'), req_text, collected.files, mode=shadow_mode,
+                progress=lambda message: say('Assure: ' + _cmd_data(message))))
         return verdict, list(collected.ignored)
 
     def check_run(verdict, summary_text=None):
@@ -3411,6 +3409,9 @@ def main(env=None, *, root, argv=None, stdout=None, load_checker=None, pin_path=
             if argv_error is not None:                 # issue #1953: before any input is read
                 raise argv_error
             state['mode'] = _mode(env)
+            state['formalise'] = _plain(env, 'INPUT_FORMALISE').lower() or 'auto'
+            if state['formalise'] not in ('auto', 'false', 'cold-start'):
+                raise Refusal('bad_input', 'formalise must be auto, false, or cold-start')
             if _plain(env, 'INPUT_PROFILE') == pqc.PROFILE:
                 return run_pqc()
             if state['mode'] == 'feedback':          # every feedback-mode run sets the three feedback outputs:
@@ -3517,7 +3518,8 @@ def main(env=None, *, root, argv=None, stdout=None, load_checker=None, pin_path=
         say('::warning title=Assure release::%s' % _cmd_data('the release report could not be written (%s)'
                                                              % type(e).__name__))
     try:
-        _write_file(out_path, bundle.dumps(verdict))
+        artifact = dict(verdict, shadow_formalisation=state['shadow']) if state['shadow'] is not None else verdict
+        _write_file(out_path, bundle.dumps(artifact))
     except (OSError, ValueError) as w:
         return failed(Refusal('checker_error', 'the verdict file could not be written (%s)' % type(w).__name__))
     proposal_md = write_proposal(verdict, state['files'], out_path.parent, say, run_artifacts_url(env),  # #1186 part 2

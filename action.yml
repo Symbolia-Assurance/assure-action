@@ -101,6 +101,10 @@ inputs:
     description: "A requirements file to send with the check as a separate request field, in api and lint modes (a path relative to the workspace). Unset (the default), the Action reads the repository-root requirements.md by default and sends its text; with no such file it sends none and says nothing, and a root file it cannot send (a symbolic link, beyond the bounds, not UTF-8 text) is not sent: the check runs and one notice says why. A file is sendable within 65536 bytes, 256 lines and 8192 bytes per line, as a regular UTF-8 file that is not a symbolic link. A named file that cannot be sent is bad_input (exit 2) before anything is sent. The repository and the commit (on a pull request, its head commit) go with it. Sent in API and lint uploads; lint creates no stored check, and in api mode the server keeps them with the check for 30 days. none sends no text in this request field and prints no notice; the repository and the commit still go. none stops only that separate field. Independently, the Python bundle includes tracked root requirements.md as raw/repository/requirements.md, including with requirements: none; see DATA.md. Local mode does not read requirements."
     required: false
     default: ''
+  formalise:
+    description: "In API mode, auto requests Hosted Pro shadow formalisation for unresolved uploaded requirements. Set false to opt out or cold-start to discover requirements from tests in the screened check bundle."
+    default: 'auto'
+    required: false
   compile-requirements:
     description: true (the default) lets the server send each requirements line it cannot match exactly, and only those lines, to Claude Haiku, which proposes the profile's statements the line asks for; the server then checks the proposal and decides the line itself, and the job summary says how many lines were read. False keeps every line from Claude Haiku, and the lines are matched exactly. API mode only.
     required: false
@@ -220,6 +224,7 @@ runs:
         INPUT_FEEDBACK: ${{ inputs.feedback }}
         INPUT_ALLOW_OVERAGE: ${{ inputs.allow-overage }}
         INPUT_REQUIREMENTS: ${{ inputs.requirements }}
+        INPUT_FORMALISE: ${{ inputs.formalise }}
         INPUT_COMPILE_REQUIREMENTS: ${{ inputs.compile-requirements }}
         INPUT_FRESH_CHECK: ${{ inputs.fresh-check }}
         INPUT_SEND_LOCK_FILES: ${{ inputs.send-lock-files }}

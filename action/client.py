@@ -90,6 +90,7 @@ from serve.secrets import KEY_RE
 VERDICT_SCHEMA = 'assure.serve.verdict/v1'
 FAILURE_SCHEMA = 'assure.serve.failure/v1'
 REPORT_SCHEMA = 'assure.serve.report/v1'
+SHADOW_SCHEMA = 'assure.serve.shadow-graph/v1'
 LINT_SCHEMA = 'assure.serve.lint/v1'
 FEEDBACK_SCHEMA = 'assure.serve.feedback/v1'
 FEEDBACK_BODY_BYTES = 16384
@@ -98,6 +99,7 @@ FEEDBACK_LIMITS = bundle.Limits(body_bytes=FEEDBACK_BODY_BYTES, json_depth=32)
 FEEDBACK_RESPONSE_LIMITS = bundle.Limits(body_bytes=FEEDBACK_RESPONSE_BYTES, json_depth=32)
 FEEDBACK_ID_RE = re.compile(r'fb-([0-9]{8})-[0-9a-f]{16}')
 DEFAULT_URL = 'https://api.openpremise.com'
+STDLIB_PROFILE = 'python/stdlib-http'
 LOOPBACK = frozenset({'127.0.0.1', '::1', 'localhost'})
 # issue #2592 (REG-048): at least serve/worker.py MAX_RESULT_BYTES (serve/store.py MAX_VERDICT_BYTES), the largest stored
 # result; issue #2595 (REG-051): the API serves a stored verdict with more on it (the replay marker, a fail-on
@@ -110,6 +112,9 @@ MAX_KEY = 512
 MAX_RETRY_AFTER_S = 60
 RETRY_TYPED = frozenset({'server_busy'})
 CHECK_ID_RE = re.compile(r'[0-9a-f]{32}')
+SHADOW_JOB_ID_RE = re.compile(r'[0-9a-f]{64}')
+SHADOW_WAIT_SECONDS = 300
+SHADOW_RESPONSE_TIMEOUT = 90
 _KEY_OK = re.compile(r'[\x21-\x7e]+')
 _TEXT_CAP = 300
 _CLIENT_KEYS = frozenset({'check_id', 'answered', 'sent_check_id', 'server_charged', 'exit_code'})    # set by the client only, never by a server
@@ -126,6 +131,58 @@ _ISO_Z_RE = re.compile(r'[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z'
 _GH_ACCOUNT_RE = re.compile(r'gh-[a-z0-9][a-z0-9-]{0,59}')
 API_KEY_DIR_NAME = 'openpremise'
 API_KEY_FILE_NAME = 'api_key'
+
+
+_SHADOW_META_BASENAMES = frozenset({
+    'COLLECTION-SIDECAR.json', 'REPOSITORY.json', 'LOOKED.json', 'LIBRARY-VERSIONS.json', 'SCOPE.json',
+})
+
+
+def shadow_inline_files(collected_files):
+    """Extract UTF-8 repo-relative {'path': '<utf8-text>'} from collected bundle files for ZDR shadow formalisation."""
+    if not isinstance(collected_files, dict) or not collected_files:
+        return {}
+    repo_prefix = 'raw/repository/'
+    has_repo = any(isinstance(k, str) and k.startswith(repo_prefix) for k in collected_files)
+    out = {}
+    for name, raw in collected_files.items():
+        if not isinstance(name, str):
+            continue
+        if has_repo:
+            if not name.startswith(repo_prefix):
+                continue
+            rel = name[len(repo_prefix):]
+        elif name.startswith('raw/'):
+            rel = name[4:]
+            if rel in _SHADOW_META_BASENAMES:
+                continue
+        else:
+            rel = name
+        if not rel or rel.startswith('/') or '\\' in rel:
+            continue
+        try:
+            text = bytes(raw).decode('utf-8') if isinstance(raw, (bytes, bytearray)) else str(raw)
+        except UnicodeDecodeError:
+            continue
+        out[rel] = text
+    return out
+
+
+def shadow_request_mode(mode, plan, verdict, requirements):
+    """Choose a shadow request from the advertised tier and the completed check."""
+    if mode == 'false' or not isinstance(plan, dict) or plan.get('tier') not in ('pro', 'enterprise'):
+        return None
+    if mode == 'cold-start':
+        return mode
+    if not isinstance(requirements, str) or not requirements.strip():
+        return None
+    if verdict.get('cold_start_async_available') is True:
+        return 'async'
+    rows = verdict.get('requirements')
+    if not rows or any(isinstance(row, dict) and row.get('state') not in ('holds', 'disproven')
+                       for row in rows):
+        return 'shadow'
+    return None
 
 
 def api_key_path(env=None, home=None):
@@ -512,7 +569,7 @@ class Client:
                 refusal.upgrade = kept
         return refusal
 
-    def _call(self, method, path, body=None, headers=None, *, route):
+    def _call(self, method, path, body=None, headers=None, *, route, deadline=None, timeout_s=None, retry_delivery=True):
         """Send with retries on the same route (`route` names it for `_typed`). Returns (status, doc) for 200 and 202 with a parsed object; raises the
         typed Refusal for a failure envelope, `api_unreachable` or `api_error` once the attempts are spent."""
         rate_waited = 0         # issue #2465 (REG-027): seconds of rate_limited Retry-After honoured, at most `total_wait_s`
@@ -522,12 +579,29 @@ class Client:
         self._unavailable_slept = 0.0   # REG-045..059: the clock's seconds in unavailability waits (submit moves its bound)
         unavailable_waits = 0   # the UNAVAILABLE_WAIT_S backoff spent past the attempts is one budget per check
                                 # (self._unavailable_waited, reset by submit), so a second poll never opens a second window
+        def remaining():
+            if deadline is None:
+                return float('inf')
+            wait = deadline - self.clock()
+            if wait <= 0:
+                raise Refusal('checker_timeout', 'the formalisation did not finish within its wait limit',
+                              answered=route)
+            return wait
+
+        def pause(delay):
+            self.sleep(min(delay, remaining()))
+
         attempt = 0
         last = None
         while True:
             attempt += 1
             try:
-                status, retry_after, data = self._exchange(method, path, body, headers)
+                if deadline is None and timeout_s is None:
+                    status, retry_after, data = self._exchange(method, path, body, headers)
+                else:
+                    timeout = min(self.timeout_s if timeout_s is None else timeout_s, remaining())
+                    status, retry_after, data = self._exchange(method, path, body, headers, timeout_s=timeout)
+                    remaining()
                 if 300 <= status < 400:
                     raise Refusal('api_error', 'the API answered with a redirect (%d), which the Action never follows'
                                   % status)
@@ -546,7 +620,7 @@ class Client:
                                 and rate_waited + max(wait, 1) <= self.total_wait_s:
                             rate_waited += max(wait, 1)
                             before = self.clock()
-                            self.sleep(wait)
+                            pause(wait)
                             self._rate_slept += self.clock() - before
                             attempt -= 1                 # the honoured wait is not a delivery attempt
                             continue
@@ -562,10 +636,10 @@ class Client:
                         if wait is not None and (wait <= MAX_RETRY_AFTER_S or busy_waited + wait <= self.total_wait_s):
                             busy_waited += wait
                             before = self.clock()
-                            self.sleep(wait)
+                            pause(wait)
                             self._busy_slept += self.clock() - before
                         else:
-                            self.sleep(self._backoff(attempt))
+                            pause(self._backoff(attempt))
                         continue
                     raise refusal
                 if status in (200, 202) and isinstance(doc, dict):
@@ -575,6 +649,8 @@ class Client:
                 raise Refusal('api_error', 'the API answered %d without a failure envelope' % status)
             except _Delivery as d:
                 last = d
+                if not retry_delivery:
+                    break
                 if attempt >= self.attempts:
                     # REG-045..059: the API is unavailable (a connection failure, or a 5xx without the API's JSON) on the
                     # check's POST or a sent check's poll: keep retrying with backoff while the waits stay within total_wait_s
@@ -586,10 +662,10 @@ class Client:
                     self._unavailable_waited += wait
                     unavailable_waits += 1
                     before = self.clock()
-                    self.sleep(wait)
+                    pause(wait)
                     self._unavailable_slept += self.clock() - before
                     continue
-                self.sleep(self._backoff(attempt))
+                pause(self._backoff(attempt))
         if isinstance(last, Refusal):
             raise last
         outcome = 'api_unreachable' if last.kind == 'unreachable' else 'api_error'
@@ -823,20 +899,52 @@ class Client:
             raise Refusal('api_error', 'the API answered without the proof tree of this check')
         return doc
 
-    def shadow_formalisation(self, check_id, requirements, files=None, *, auto_maintain=None):
-        """POST /v1/checks/{id}/formalisation?mode=shadow with requirements and optional ZDR inline files."""
+    def shadow_formalisation(self, check_id, requirements, files=None, *, auto_maintain=None,
+                             asynchronous=False, decompile_tests=False, progress=None, wait_s=None):
+        """Submit shadow formalisation once and poll its ticket on the same authenticated route."""
         if not isinstance(check_id, str) or not CHECK_ID_RE.fullmatch(check_id):
             raise Refusal('bad_input', 'shadow formalisation needs the check id of a verdict')
-        payload = {'requirements': str(requirements)}
+        if self._auth is None:
+            raise Refusal('tier_required', 'Hosted formalisation requires an authenticated Pro account.')
+        if decompile_tests and requirements:
+            raise Refusal('bad_input', 'cold-start discovery takes test files instead of requirements')
+        payload = {'decompile_tests': True} if decompile_tests else {'requirements': str(requirements)}
         if files is not None:
             payload['files'] = dict(files)
         if auto_maintain is not None:
             payload['auto_maintain'] = bool(auto_maintain)
-        body = bundle.dumps(payload)
-        status, doc = self._call('POST', '/v1/checks/%s/formalisation?mode=shadow' % check_id,
-                                 body, route='formalisation')
-        if status != 200 or not isinstance(doc, dict) or not isinstance(doc.get('requirements'), list):
+        asynchronous = asynchronous or decompile_tests
+        path = '/v1/checks/%s/formalisation?mode=shadow' % check_id
+        deadline = self.clock() + (self.total_wait_s if wait_s is None else wait_s)
+        if progress is not None:
+            progress('Requesting continuous formalisation.')
+        status, doc = self._call('POST', path + ('&async=1' if asynchronous else ''), bundle.dumps(payload),
+                                 route='formalisation', deadline=deadline, timeout_s=SHADOW_RESPONSE_TIMEOUT,
+                                 retry_delivery=asynchronous)
+        job_id = None
+        while status == 202:
+            ticket = doc.get('job_id')
+            delay = doc.get('poll_after_seconds')
+            if not isinstance(ticket, str) or not SHADOW_JOB_ID_RE.fullmatch(ticket) \
+                    or (job_id is not None and ticket != job_id) or doc.get('status') != 'running' \
+                    or type(delay) not in (int, float) or not 0 < delay <= SHADOW_WAIT_SECONDS:
+                raise Refusal('api_error', 'the API answered without a valid formalisation ticket')
+            job_id = ticket
+            remaining = deadline - self.clock()
+            if delay >= remaining:
+                raise Refusal('checker_timeout', 'the formalisation did not finish within its wait limit',
+                              answered='formalisation')
+            if progress is not None:
+                progress('Continuous formalisation is running. Polling again in %g s.' % delay)
+            self.sleep(delay)
+            status, doc = self._call('POST', path + '&job_id=' + job_id, b'{}',
+                                     route='formalisation', deadline=deadline)
+        rows = doc.get('requirements')
+        if (status != 200 or doc.get('schema') != SHADOW_SCHEMA or not isinstance(rows, list)
+                or any(not isinstance(row, dict) for row in rows)):
             raise Refusal('api_error', 'the API answered without a shadow formalisation record')
+        if progress is not None:
+            progress('Received the continuous formalisation result.')
         return doc
 
     def report(self, check_id, *, allow_overage=False):
