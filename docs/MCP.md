@@ -1,15 +1,17 @@
 # Assure over MCP
 
-Run Assure against the working tree while you edit. The server reads local files and calls the configured Assure HTTP API. The agent receives what a check sent to the API returns: each rule's reading, the assumptions a reading rests on (its premises), and the file and line behind it. [VERDICTS.md](VERDICTS.md) explains each status and field. The hosted MCP address, `https://mcp.openpremise.com`, serves the health check at `/healthz`. Use the stdio client for MCP requests.
+For remote checks, connect a Streamable HTTP client to `https://mcp.openpremise.com/mcp`. Start with `list_profiles`. Send selected files with `check_code` or `check_pqc`. A named PQC pack checks matching declarations only. Use `pqc-all-boundaries` to include dependency manifests.
+
+For local checks, the stdio client reads your working tree and calls the Assure API. It reports the requirement, the supporting evidence, any open assumptions and the next step. [VERDICTS.md](VERDICTS.md) explains each result.
 
 ## First five minutes
 
-Download `https://github.com/Symbolia-Assurance/assure-action/releases/download/v0.2.0/assure-mcp.pyz` and its SHA-256 checksum `https://github.com/Symbolia-Assurance/assure-action/releases/download/v0.2.0/assure-mcp.pyz.sha256` into the same directory. Run `shasum -a 256 -c assure-mcp.pyz.sha256` and continue when it prints `assure-mcp.pyz: OK`.
+Download `https://github.com/Symbolia-Assurance/assure-action/releases/latest/download/assure-mcp.pyz` and its SHA-256 checksum `https://github.com/Symbolia-Assurance/assure-action/releases/latest/download/assure-mcp.pyz.sha256` into the same directory. Run `shasum -a 256 -c assure-mcp.pyz.sha256` and continue when it prints `assure-mcp.pyz: OK`.
 
 Point the archive at your repository:
 
 ```sh
-python3.14 -I -B assure-mcp.pyz start --repo /path/to/repository --api-url https://api.openpremise.com
+python3.14 -I -B assure-mcp.pyz start --repo . --api-url https://api.openpremise.com
 ```
 
 `start` reads the checkout locally before any request. It names the web stack (Flask, FastAPI, Django, standard-library http.server, Express or Next.js App Router) and any PostgreSQL or MySQL driver in the dependency files, and picks the served profile for that stack (a profile is the set of rules Assure checks for one kind of system; `GET /v1/profiles` lists them). It then checks the whole working tree once. When the checkout holds no `.assure/declaration.json`, the declaration is drafted from your code for that run, and nothing is written to the repository. It prints each rule's result, the fact each rule that is not established is missing, and one next step per rule. `--json` prints the same result as one document for an agent. The exit code is the service's policy exit (0, 1 or 2), and 2 when no check ran.
@@ -68,7 +70,7 @@ From the Assure checkout, with Python 3.14 and Git available:
 claude mcp add assure -- python3 -B -m assure_mcp
 ```
 
-For another repository, give the agent the absolute path of `assure-mcp.pyz`, the verified v0.2.0 download.
+For another repository, give the agent the absolute path of `assure-mcp.pyz`, after verifying its checksum.
 
 ```sh
 claude mcp add assure -- python3.14 -I -B /path/to/assure-mcp.pyz --repo /path/to/repository --api-url https://api.openpremise.com
@@ -78,7 +80,7 @@ The default repository is the process working directory. `--only app.py --only r
 
 ## Account and endpoint
 
-The API defaults to `https://api.openpremise.com`. To use the earlier release during the 90-day rollover, set `ASSURE_API_URL` to `https://api.symbolia.ai` or pass it with `--api-url`. Existing `ASSURE_API` configurations still work. HTTP is accepted on loopback. Set `ASSURE_ACCOUNT_URL` or `--account-url` to change the account site from `https://openpremise.com`.
+The API defaults to `https://api.openpremise.com`. For another endpoint, set `ASSURE_API_URL` or pass `--api-url`. Existing `ASSURE_API` configurations still work. HTTP is accepted on loopback. Set `ASSURE_ACCOUNT_URL` or `--account-url` to change the account site from `https://openpremise.com`.
 
 On a deployment with anonymous checks enabled, the client starts keyless if no Assure key is configured. Pass `--keyless` to force that mode. The session can read its own result. To use an account, remove `--keyless` from the local registration and set `ASSURE_API_KEY` in its environment. The client also accepts the file `ASSURE_KEY_FILE` names or the default file at `~/.config/openpremise/credentials`. Use a user-owned regular file with mode 0600 holding the key or a JSON object with an `api_key` field. A missing file explicitly named by `ASSURE_KEY_FILE` stops the request.
 

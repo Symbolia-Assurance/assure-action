@@ -83,6 +83,8 @@ import urllib.request
 from dataclasses import dataclass, field
 from pathlib import Path
 
+# Shared with the server. Keep the client import path for the Action and stdio.
+from action.withhold import shadow_inline_files as shadow_inline_files
 from serve import bundle, is_development
 from serve.outcomes import EARLIER_API, OUTCOMES, UNBOUND, UPGRADE_URL, Refusal
 from serve.secrets import KEY_RE
@@ -131,41 +133,6 @@ _ISO_Z_RE = re.compile(r'[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z'
 _GH_ACCOUNT_RE = re.compile(r'gh-[a-z0-9][a-z0-9-]{0,59}')
 API_KEY_DIR_NAME = 'openpremise'
 API_KEY_FILE_NAME = 'api_key'
-
-
-_SHADOW_META_BASENAMES = frozenset({
-    'COLLECTION-SIDECAR.json', 'REPOSITORY.json', 'LOOKED.json', 'LIBRARY-VERSIONS.json', 'SCOPE.json',
-})
-
-
-def shadow_inline_files(collected_files):
-    """Extract UTF-8 repo-relative {'path': '<utf8-text>'} from collected bundle files for ZDR shadow formalisation."""
-    if not isinstance(collected_files, dict) or not collected_files:
-        return {}
-    repo_prefix = 'raw/repository/'
-    has_repo = any(isinstance(k, str) and k.startswith(repo_prefix) for k in collected_files)
-    out = {}
-    for name, raw in collected_files.items():
-        if not isinstance(name, str):
-            continue
-        if has_repo:
-            if not name.startswith(repo_prefix):
-                continue
-            rel = name[len(repo_prefix):]
-        elif name.startswith('raw/'):
-            rel = name[4:]
-            if rel in _SHADOW_META_BASENAMES:
-                continue
-        else:
-            rel = name
-        if not rel or rel.startswith('/') or '\\' in rel:
-            continue
-        try:
-            text = bytes(raw).decode('utf-8') if isinstance(raw, (bytes, bytearray)) else str(raw)
-        except UnicodeDecodeError:
-            continue
-        out[rel] = text
-    return out
 
 
 def shadow_request_mode(mode, plan, verdict, requirements):

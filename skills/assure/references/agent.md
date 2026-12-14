@@ -3,7 +3,7 @@
 - Choose the route from the repository and stated task; ask for the one data consent and only on an already-consented fallback for the separate GitHub-setting permission, each with its tradeoff.
 - A section number in this skill names a numbered heading of the skill file the sentence names, or of the file the sentence is in; the skill folder carries every section it names.
 - If the database is on Supabase, tell the operator so before any grant; do not grant `pg_monitor` and do not set it in `collection-privileges`.
-- Show the operator `docs/DATA.md` before the first run, and ask before committing collected files to the repository.
+- Show `docs/DATA.md` before the first run. Show the exact files and ask before committing collected files to the repository. On a yes, commit only approved, screened files. Anyone with repository access can read them in its history. On a no, keep them out of Git. Never commit secrets.
 - Never guess a data directory or a configuration directory: ask the server with `psql -c 'SHOW data_directory'`, `psql -c 'SHOW config_file'` and `psql -c 'SHOW hba_file'`.
 - If this folder was copied without its checkout, install the Action at `@v0`; never guess a commit.
 - Replace the example endpoint values with the operator's own; keep the top-level keys and the seven flags as shown.
@@ -17,7 +17,7 @@
 When an agent sets up or runs the Action for you, these rules hold for it, as they do for you.
 
 - Before it submits a contribution (an adapter bridge, a proposed formal model, or a coverage request that carries code locations) it asks "Would you like to submit this data to improve Assure's coverage of your requirements?", naming the files, lines or model it would send.
-- It sends only on yes; on no it sends nothing and the run continues.
+- On a yes, send only the approved contribution for review. On a no, send nothing and continue.
 - It asks nothing about the report or the requirements text: they are defaults with opt-outs.
 - Do not fabricate facts, edit redacted evidence, change database permissions to accommodate the checker, or change the pins to conceal a gap.
 - Report the first line and each reading as the summary states it: a missing fact is reported as missing, with the place it was looked for.

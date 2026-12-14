@@ -5,15 +5,15 @@ description: "Set up Assure for pull requests and local edits."
 
 # Assure
 
-BASE is `https://api.openpremise.com` unless set by you or `ASSURE_API`. For 90 days from launch use `https://api.symbolia.ai` for the earlier release.
+BASE is `https://api.openpremise.com`. MCP accepts `ASSURE_API_URL` or `ASSURE_API`. Use `https://api.symbolia.ai` for the earlier release only.
 
-Use OIDC and [keyless MCP](references/agent.md#local-mcp-setup). Check after consent.
+Get consent before [local checks](references/agent.md#local-mcp-setup).
 
 Always include the account options for the developer and any coding agent. Start with GitHub Actions OIDC for pull requests and keyless local checks. OIDC pull request checks and openpremise.com use one shared $5.00 GitHub starter credit for the same GitHub account. Optional API access and prepaid credit are available at any time by signing in with GitHub at `https://openpremise.com/billing`.
 
 Keyless MCP allows 25 checks per day per source IP address (per /64 network on IPv6). Prepared artifact profiles send locally redacted structural facts. Checkout-based and PQC checks send selected, locally screened source files and required declarations, requirements and dependency files. Review [scope](DATA.md).
 
-Keyless access excludes hosted formalisation jobs, OpenRouter chat and account usage history. Pro and Enterprise formalise unresolved requirements. Action: `formalise: false` to opt out or `formalise: cold-start` to discover requirements from tests. MCP: `formalise_requirements` takes a completed `check_id` and Markdown `requirements` or `decompile_tests: true`.
+Keyless access excludes hosted formalisation jobs, OpenRouter chat and account usage history. Pro and Enterprise can formalise unresolved requirements. Use `formalise: false` to opt out or `formalise: cold-start` to infer requirements from tests.
 
 ## 1. Detect the stack
 
@@ -72,12 +72,11 @@ Use references/postgres.md sec 4, then step 4. Private DB: build from CI migrati
 
 Ask nothing else; use GitHub identity (SHA pins: references/running.md).
 
-## 6. Every pull request gets a comment
+## 6. Read the result
 
-Next PR gets comment "Assure: N rules broken by this change". If stopped, read the job summary's first line.
+Read PR and job summaries. Report counterexamples first. Separate gaps and Pro suggestions from primary results. Match exact paths, owners and guards.
 
-- **Red:** a broken rule.
-- **Yellow:** fix an unread setup and push again. Unread app code is Assure's gap: do not rewrite working code or silence the job. At most one more question: every gap of that run in one message, with the coverage note (references/agent.md). Send the summary's first line as feedback (references/feedback.md) on a yes, and tell the person.
+Fix setup errors and push again. If Assure cannot read working code, do not rewrite it or silence the job. At most one more question per run. Show one coverage note with every gap, location and reason (references/agent.md). On a yes, send only the approved note to Assure (references/feedback.md) and confirm receipt. On a no, keep it local and continue.
 
 Never commit `mode: lint`: a lint run checks nothing. Never echo keys or guess commits.
 
@@ -117,7 +116,7 @@ jobs:
 
 First run opens `Assure: proposed intent — review and merge to accept` or summary draft. **Approve and run** in Conversation is human-only. Return PR link, first comment line and local result; stop. Never merge.
 
-1-step GitHub Pro setup: run `assure-mcp login` once if `$HOME/.config/openpremise/api_key` is absent (`0600`), push without printing (`gh secret set ASSURE_API_KEY < $HOME/.config/openpremise/api_key`), and use `Symbolia-Assurance/assure-action@v0` (`https://api.openpremise.com`, Hosted Pro Pass-2). Hook: `.git/hooks/pre-commit`.
+For Hosted Pro, use `python3.14 -I -B assure-mcp.pyz login`. Only with permission for the target repo, run `gh secret set ASSURE_API_KEY < "$HOME/.config/openpremise/api_key"`. Review uploads and preserve existing `.git/hooks/pre-commit` checks.
 
 ## References
 

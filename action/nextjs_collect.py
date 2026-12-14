@@ -194,11 +194,16 @@ def inventory(top, *, routes_only=False):
                     continue
                 app_tree = rel == 'app' or rel.startswith(('app/', 'src/app/')) or rel == 'src/app'
                 # Inspect no metadata or content at a protected name.
-                if not admitted(rel) or not withhold.javascript_path_allowed(rel):
+                # Groups and dynamic segments are legal directories, never leaf names.
+                # Test a candidate child against the same path grammar and depth limit.
+                segment = (app_tree and name.startswith(('(', '[')) and admitted(rel + '/route.ts'))
+                if not (admitted(rel) or segment) or not withhold.javascript_path_allowed(rel):
                     if app_tree or name.startswith(('middleware.', 'proxy.', 'next.config.')):
                         raise Refusal('bad_input', 'the Next.js application inventory contains an unread path')
                     continue
                 mode = entry.stat(follow_symlinks=False).st_mode
+                if segment and not stat.S_ISDIR(mode):
+                    raise Refusal('bad_input', 'a Next.js route segment must be a directory')
                 if stat.S_ISDIR(mode):
                     if name.startswith('.') or name in withhold._EXPRESS_EXCLUDED_DIRS:
                         if app_tree:

@@ -844,17 +844,33 @@ shadow_inline_files = client_mod.shadow_inline_files
 shadow_request_mode = client_mod.shadow_request_mode
 
 
+def _suggestion_charge(doc):
+    value = doc.get('charged_usd')
+    return value if type(value) in (int, float) and 0 <= value < 1e12 else None
+
+
+def _suggestion_cost(state):
+    charge = _suggestion_charge(state)
+    if charge is None:
+        return 'Cost of Pro suggestions unavailable'
+    if not charge:
+        return ('Reused Pro suggestions at no extra cost' if state.get('cached') is True
+                else 'No charge for Pro suggestions')
+    # The server reports up to ten fractional digits. A small charge must never read as zero.
+    if charge < 1e-10:
+        return 'Pro suggestions cost less than $0.0000000001'
+    amount = f'{charge:.10f}'.rstrip('0').rstrip('.')
+    return 'Pro suggestions cost $' + amount
+
+
 def shadow_formalisation_footer(shadow_state, requirements_file='requirements.md'):
-    """Return the crisp 1-line Pro continuous formalisation footer for Check Runs and PR comments."""
+    """Explain the status of Pro suggestions separately from the primary check."""
     if not isinstance(shadow_state, dict):
         return ''
     req_name = str(requirements_file or 'requirements.md').strip() or 'requirements.md'
     status = shadow_state.get('status')
     if status == 'ok':
-        if shadow_state.get('cached') is True:
-            return 'OpenPremise Pro · Continuous formalisation active against %s (cached · $0.00)' % req_name
-        charged = float(shadow_state.get('charged_usd') or 0.0)
-        return 'OpenPremise Pro · Continuous formalisation active against %s ($%.4f)' % (req_name, charged)
+        return '%s · %s' % (render.esc(req_name), _suggestion_cost(shadow_state))
     if status == 'failed':
         return 'OpenPremise Pro · Continuous formalisation ended with %s.' % shadow_state['outcome']
     if status == 'paused':
@@ -873,21 +889,30 @@ def shadow_requirements_markdown(shadow_state, requirements_file='requirements.m
     if not isinstance(rows, list) or not rows:
         return ''
     req_name = str(requirements_file or 'requirements.md').strip() or 'requirements.md'
-    lines = ['### Continuous formalisation (`%s`)' % render.esc(req_name), '']
+    proposed = proof_tree.proposed_results(shadow_state)
+    status_ok = shadow_state['status'] == 'ok'
+    title = 'Pro suggestions' if status_ok else 'Partial Pro results'
+    lines = ['### %s for `%s`' % (title, render.esc(req_name)), '']
+    if proposed:
+        lines += [proposed[0], '', 'Each result applies to the suggested interpretation.']
+        if proposed[1]:
+            lines.append('Compare the interpretations in the run report before changing code.')
+        lines += ['', '<details><summary>Review the suggestions</summary>', '']
     for row in rows:
         if not isinstance(row, dict):
             continue
-        st = render.esc(str(row.get('status') or 'NOT ESTABLISHED'))
+        # Paused runs can include direct checks made before any suggestions were requested.
+        st = (proof_tree._proposal_state(row) if status_ok or 'oracle_verified' in row else
+              render.esc(str(row.get('status') or 'NOT ESTABLISHED')))
         sentence = render.esc(str(row.get('sentence') or '').strip())
-        if sentence:
-            lines.append('- **%s** — %s' % (st, sentence))
-        else:
-            lines.append('- **%s**' % st)
+        lines.append('- **%s**' % st + (' — ' + sentence if sentence else ''))
+    if proposed:
+        lines += ['', '</details>']
     return '\n'.join(lines)
 
 
 def shadow_formalisation_markdown(shadow_state, requirements_file='requirements.md'):
-    """Render shadow requirement verdicts plus the crisp 1-line Pro footer."""
+    """Keep the detailed suggestions together with their cost."""
     reqs_md = shadow_requirements_markdown(shadow_state, requirements_file)
     footer = shadow_formalisation_footer(shadow_state, requirements_file)
     if reqs_md and footer:
@@ -933,14 +958,13 @@ def run_shadow_formalisation(client, check_id, requirements_text, collected_file
         return None
     if not isinstance(doc, dict) or not isinstance(doc.get('requirements'), list):
         return None
-    charged = doc.get('charged_usd')
     calls = doc.get('llm_calls')
     paused = doc.get('formalisation_paused') is True
     state = {
         'status': 'paused' if paused else 'ok',
         'requirements': list(doc['requirements']),
         'cached': doc.get('cached') is True,
-        'charged_usd': charged if type(charged) in (int, float) and 0 <= charged < 1e12 else 0.0,
+        'charged_usd': _suggestion_charge(doc),
         'content_digest': doc.get('content_digest'),
         'source_scope': doc.get('source_scope'),
         'model': doc.get('model'),
@@ -954,6 +978,190 @@ def run_shadow_formalisation(client, check_id, requirements_text, collected_file
     if doc.get('cold_start_async_available') is True:
         state['cold_start_async_available'] = True
     return state
+
+
+# Keep room for the next step, plan, footer and ownership marker within a GitHub comment.
+_PR_REQUIREMENT_BYTES = 60000
+
+
+def _unresolved_lines(pairs, plan=()):
+    lines = []
+    left = _PR_REQUIREMENT_BYTES
+    for ident, sentence in pairs[:render.PR_MAX_PROMISES]:
+        line = '- **%s** · %s' % (render.esc(ident, 32), render.esc(sentence))
+        left -= len(line.encode()) + 1
+        if left < 0:
+            break
+        lines.append(line)
+    omitted = len(pairs) - len(lines)
+    if omitted:
+        lines.append('- %d more unresolved.' % omitted)
+    if plan:
+        lines += ['', *plan]
+    return ['<details><summary>Unresolved requirements (%d)</summary>' % len(pairs), '', *lines, '', '</details>', '']
+
+
+def _refusal_review(doc, text, step, commit, named):
+    """Keep the reason, next step and footer visible. The renderer escapes each input onto one line."""
+    show_reason = not step
+    if show_reason and doc.get('outcome') == 'bad_input' and doc.get('reason') == NO_CREDENTIAL_REASON:
+        doc = dict(doc, reason='The workflow did not provide an API key or a GitHub identity.')
+        step = ('Pass the ASSURE_API_KEY secret as api-key, or let the job sign in with GitHub '
+                'by granting id-token: write alongside contents: read.')
+    body = render.pr_refusal_markdown(doc, text, step or None, commit, named=named, reason=show_reason)
+    lead, heading, rows = body.partition('\n### %s\n' % render.PR_PROMISES_HEADING)
+    table, rule, footer = rows.rpartition('\n---\n')
+    if not heading or not rule:
+        return body
+    count = len(render.pr_promises(text))
+    if len(body.encode()) > _PR_REQUIREMENT_BYTES:
+        detail = '%d requirements were left unchecked. See the requirements file for the full list.' % count
+    else:
+        detail = ('<details><summary>Unchecked requirements (%d)</summary>\n%s%s\n</details>'
+                  % (count, heading, table))
+    return lead + '\n' + detail + '\n' + rule + footer
+
+
+def _timeout_review(doc, text, commit):
+    """Keep the charge decision visible. Specific diagnostics still use the full refusal."""
+    if (doc.get('outcome') != 'checker_timeout' or type(doc.get('charged')) is not bool or doc.get('warnings')
+            or doc.get('action') not in (None, OUTCOMES['checker_timeout']['action'])
+            or render.credit_header(doc) or set(doc.get('detail') or ()) - {'answered', 'check_id', 'served_from'}):
+        return None
+    goals = render.pr_promises(text)
+    if not goals:
+        return None
+    charge = 'This run was charged.' if doc['charged'] else 'This run was not charged.'
+    stamp = (' · `%s`' % commit[:7]) if isinstance(commit, str) and render._PR_COMMIT.fullmatch(commit) else ''
+    detail = [render.esc(doc['reason'])] if doc.get('reason') else []
+    return '\n'.join([render.PR_COMMENT_MARKER, '## Assure ran out of time', '',
+                      'No verdict. ' + charge, '',
+                      '**Next step** · Review these requirements manually. If you retry, send only the required files. '
+                      'The new run may be charged.', '',
+                      *_unresolved_lines(goals, detail), '---', '', '`checker_timeout`' + stamp, '',
+                      render.PR_OPENPREMISE_FOOTER, ''])
+
+
+def _same_requirement(goal, suggestion):
+    """Pro may keep the ID and scope in the sentence. Require the same line and exact words."""
+    line, text = goal.get('line'), goal.get('sentence')
+    source = suggestion.get('requirement_line')
+    if type(line) is not int or type(source) is not int or line <= 0 or source != line:
+        return False
+    if not isinstance(text, str) or not text.strip():
+        return False
+    sentence = suggestion.get('sentence')
+    if sentence == text:
+        return True
+    rid, tag = goal.get('id'), goal.get('tag')
+    if not isinstance(rid, str) or not rid:
+        return False
+    if tag is None:
+        return sentence == f'{rid}: {text}'
+    return (isinstance(tag, dict) and set(tag) == {'profile'} and isinstance(tag['profile'], str)
+            and sentence == f"{rid} [{tag['profile']}]: {text}")
+
+
+def _review_comment(verdict, tree, bases, shadow, artifacts, plan=()):
+    """Summarize clear results and located gaps. Preserve the full diagnostic for other cases."""
+    if not isinstance(verdict, dict) or verdict.get('outcome') not in ('verdict', 'no_verdict'):
+        return None
+    goals = verdict.get('requirements')
+    if not goals or verdict.get('warnings') or verdict.get('formal_model') or render.pr_not_built_line(verdict):
+        return None
+    if tree and (tree.get('formal_model') or tree.get('assumed') or tree.get('disproven')):
+        return None
+    reading = render.pr_reading(verdict)
+    if any(reading.get(k) for k in ('red', 'broken', 'deviations', 'others', 'unread', 'stops', 'assumed')):
+        return None
+    if (render.credit_header(verdict) or render.pr_warning_lines(verdict) or render.bridge_premise_lines(verdict)
+            or render.django_token_action_lines(verdict) or render.config_default_premise_lines(verdict)
+            or render.vacuous_footer(verdict) or render.pr_building(verdict)):
+        return None
+    if verdict['outcome'] == 'no_verdict':
+        # A profile can name the exact line it could not interpret, even with zero usable results.
+        policy = verdict.get('policy') or {}
+        rows = verdict.get('rows') or []
+        if (shadow or verdict.get('a0') is not None or verdict.get('why') or policy.get('reason') != 'could_not_look'
+                or not rows or any(r.get('status') != 'missing_method' for r in rows)
+                or any(g.get('state') != 'not_established' for g in goals)
+                or (tree and tree.get('proven') != 0)):
+            return None
+        unread = [c for c in verdict.get('undecided_by_cause') or () if c.get('class') == render.PART_UNREAD]
+        if not unread:
+            return None
+        step = next((c['action'] for c in unread if c.get('action')),
+                    'Assure could not read part of the input. Compare this change with the requirements below.')
+        out = [render.PR_COMMENT_MARKER, '## Assure could not verify this change', '',
+               '**Review manually** · ' + render.esc(step), '',
+               *_unresolved_lines([(g.get('id'), g.get('sentence')) for g in goals], plan)]
+        if tree and render.pr_tree_line(tree, bases):
+            out += ['[Proof tree](%s)' % tree['url'], '']
+        return '\n'.join([*out, '---', '', render.PR_OPENPREMISE_FOOTER, ''])
+    if not tree or not render.pr_tree_line(tree, bases) or reading.get('no_reading'):
+        return None
+    if any(render.assumed_grades(g) or g.get('state') not in ('holds', 'not_established') for g in goals):
+        return None
+    held = [g for g in goals if g['state'] == 'holds']
+    pending = [g for g in goals if g['state'] == 'not_established']
+    extra = tree.get('other_checks', 0)
+    if tree['total'] != len(goals) + extra or tree['proven'] != len(held):
+        return None
+    proposed = proof_tree.proposed_results(shadow)
+    if shadow and not proposed:
+        return None
+    conflicts = proposed[1] if proposed else []
+    if conflicts:
+        title = 'Review %d suggested %s' % (len(conflicts), 'check' if len(conflicts) == 1 else 'checks')
+    elif pending:
+        title = 'Some requirements remain unresolved'
+    else:
+        title = 'Submitted requirements supported'
+    out = [render.PR_COMMENT_MARKER, '## Assure · ' + title, '']
+    judgement = any(r.get('status') == 'holds' and r.get('basis') == 'judgement'
+                    for r in verdict.get('rows') or () if isinstance(r, dict))
+    scope = 'Direct checks' if proposed else 'Requirements'
+    if verdict.get('profile') == 'python-auth-declared-model':
+        scope = 'Direct checks · Authentication' if proposed else 'Authentication'
+    out += ['**%s** · %d of %d requirements supported%s, %d unresolved. None disproven.' %
+            (scope, len(held), len(goals), ' under stated assumptions' if judgement else '', len(pending)), '']
+    if pending and all(g.get('reason_class') == 'line_not_matched' for g in pending):
+        out += ['Assure found no matching check for the unresolved requirements.', '']
+    if proposed:
+        out += ['**Pro · Suggested checks** · ' + proposed[0], '']
+    if conflicts:
+        out += ['Suggestions do not change the direct results. Check that each suggestion matches your intent '
+                'before changing code.', '', '<details><summary>Which suggestions need review?</summary>', '']
+        for row in conflicts[:10]:
+            paired = any(_same_requirement(g, row) for g in held)
+            note = ' · **Direct check supported this requirement**' if paired else ''
+            out.append('- ' + render.esc(row.get('sentence') or 'See the run report', 280) + note)
+        if len(conflicts) > 10:
+            out.append('- %d more in the run report.' % (len(conflicts) - 10))
+        out += ['', 'Open `assure-proof-tree.html` in the run artifacts to compare each interpretation with the '
+                'requirement.', '', '</details>', '']
+    if held or extra or plan:
+        out += ['<details><summary>What Assure checked</summary>', '']
+        for g in held[:10]:
+            matches = g.get('matched_obligations') or []
+            key = matches[0].get('id') if len(matches) == 1 else None
+            out.append('- **%s** · %s' % (render.esc(g.get('id'), 32),
+                       render.esc(proof_tree.check_name(key, g.get('sentence')), 240)))
+        if len(held) > 10:
+            out.append('- %d more in the proof tree.' % (len(held) - 10))
+        if held:
+            out += ['', 'Open a result in the proof tree for its assumptions and limits.']
+        if extra:
+            out += ['', '%d additional built-in %s unresolved.' % (extra, 'check is' if extra == 1 else 'checks are')]
+        if plan:
+            out += ['', *plan]
+        out += ['', '</details>', '']
+    links = ['[Proof tree](%s)' % tree['url']]
+    if artifacts:
+        links.append('[Run artifacts](%s)' % artifacts)
+    if proposed:
+        links.append(_suggestion_cost(shadow))
+    return '\n'.join([*out, '---', '', ' · '.join(links), '', render.PR_OPENPREMISE_FOOTER, ''])
 
 
 def post_pr_comment(env, verdict, github, tree=None, tree_bases=(), body=None, lead=None, setup=False, report=None,
@@ -984,6 +1192,12 @@ def post_pr_comment(env, verdict, github, tree=None, tree_bases=(), body=None, l
             body = body.rstrip() + '\n\n---\n\n' + render.PR_OPENPREMISE_FOOTER
         body = '%s\n%s\n' % (render.PR_COMMENT_MARKER, body)
     else:
+        if not (pg_starter or lead) and (not setup or (verdict or {}).get('outcome') == 'no_verdict'):
+            brief = _review_comment(verdict, tree, tree_bases, shadow, run_artifacts_url(env), plan)
+            if brief:
+                body = render.pr_with_report(brief, report, verdict, verdict_file)
+                shadow = None
+    if body is None:
         req_file = render.pr_requirements_file(requirements_named(env), env.get('GITHUB_WORKSPACE'))
         body = render.pr_comment_markdown(verdict, commit=_head_commit(env), repository=repo, tree=tree,
                                           tree_bases=tree_bases, requirements_file=req_file, setup=setup,
@@ -1059,9 +1273,22 @@ def post_check_run(env, verdict, github, *, name=CHECK_RUN_NAME, summary=None, h
     if not re.fullmatch(r'[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+', repo) or not _SHA40.fullmatch(sha) or sha == _ZERO_SHA:
         return None
     outcome = str((verdict or {}).get('outcome') or '').strip().lower() if isinstance(verdict, dict) else ''
+    policy_exit = ((verdict or {}).get('policy') or {}).get('exit') if isinstance(verdict, dict) else None
     if outcome in ('fails', 'disproven', 'failed'):
         conclusion, title = 'failure', 'Assure: requirement disproven'
-    elif outcome in ('holds', 'ok', 'pass', 'passed', 'no_verdict'):
+    elif type(policy_exit) is int and policy_exit != 0:
+        conclusion, title = 'failure', 'Assure policy stopped the check'
+    elif outcome == 'no_verdict':
+        conclusion, title = 'neutral', 'Assure could not reach a verdict'
+    elif outcome == 'verdict':
+        rd = render.pr_reading(verdict)
+        if rd['red'] or rd['stops']:
+            conclusion, title = 'failure', 'Assure found an issue to review'
+        elif rd['unchecked'] or rd['unread'] or rd['no_reading'] or rd.get('assumed') or not rd['holds']:
+            conclusion, title = 'neutral', 'Assure found incomplete coverage'
+        else:
+            conclusion, title = 'success', 'Assure supports the submitted requirements'
+    elif outcome in ('holds', 'ok', 'pass', 'passed'):
         conclusion, title = 'success', 'Assure: holds within submitted scope'
     else:
         conclusion, title = 'neutral', 'Assure: not established'
@@ -1339,10 +1566,10 @@ def build_proof_tree(verdict, goals=(), text=None, repository=None, commit=None,
                             **layer2)
 
 
-def write_tree_artifacts(tree, directory):
+def write_tree_artifacts(tree, directory, *, pro=None):
     """Write one tree object and render that same reading into the companion page."""
     encoded = (json.dumps(tree, indent=2, sort_keys=True, ensure_ascii=False) + '\n').encode('utf-8')
-    page = proof_tree.render_html(tree).encode('utf-8')
+    page = proof_tree.render_html(tree, pro=pro).encode('utf-8')
     _write_file(Path(directory) / PROOF_TREE_JSON, encoded)
     _write_file(Path(directory) / PROOF_TREE_HTML, page)
     return tree
@@ -1358,6 +1585,10 @@ def pr_tree(verdict, tree):
     x, y = proof_tree.proven(tree)
     n = proof_tree.on_assumptions(tree)                        # SERIES 2 mend 2: ", N on named assumptions"
     out = {'url': url, 'proven': x, 'total': y, **({'assumed': n} if n else {})}
+    if tree.get('other_checks'):
+        out['other_checks'] = len(tree['other_checks'])
+    if (tree.get('counts') or {}).get('disproven'):
+        out['disproven'] = tree['counts']['disproven']
     if isinstance(verdict.get('formal_model'), dict):          # issue #3881: the verdict's own, read by render
         out['formal_model'] = verdict['formal_model']
     return out
@@ -2508,8 +2739,10 @@ def main(env=None, *, root, argv=None, stdout=None, load_checker=None, pin_path=
         if state['mode'] not in ('lint', 'feedback'):      # issue #6269: feedback mode posts no comment; assure-on-itself-001 (requirements.md A2): the refusal on the pull request too
             try:                         # never changes the failure file or the exit; pr_comment types its own faults
                 named = requirements_named(env) not in ('', NONE_SENTINEL)   # issue #2174: the default too
-                body = render.pr_refusal_markdown(display_doc, (state['requirements_text'] or [None])[0], step or None,
-                                                  _head_commit(env), named=named, reason=not step)
+                text, commit = (state['requirements_text'] or [None])[0], _head_commit(env)
+                body = None if step else _timeout_review(display_doc, text, commit)
+                if body is None:
+                    body = _refusal_review(display_doc, text, step, commit, named)
                 pr_comment(None, body=body.split('\n', 1)[1].rstrip('\n'))
             except Exception as w:  # the class name only, never a value (a refusal before the comment step exists)
                 say('::warning title=Assure comment::%s' % _cmd_data(
@@ -3451,7 +3684,7 @@ def main(env=None, *, root, argv=None, stdout=None, load_checker=None, pin_path=
         except Exception:  # an older server or a fault: no plan line, as before
             usage_doc = None
     try:                                               # rendered before anything is written: a fault is typed
-        summary = render.summary_markdown(verdict)
+        raw_summary = summary = render.summary_markdown(verdict)
         when = render.first_checked(verdict)            # serve-035: the first check's time, as the API wrote it
         if state['report_on'] is True:
             summary, report_status, report_url = _with_report(summary, state['report'], state['report_url'], when,
@@ -3544,9 +3777,9 @@ def main(env=None, *, root, argv=None, stdout=None, load_checker=None, pin_path=
         if served_tree:
             state['tree'] = client.tree(verdict['check_id'])
             fetched = True
-            write_tree_artifacts(state['tree'], out_path.parent)
+            write_tree_artifacts(state['tree'], out_path.parent, pro=state.get('shadow'))
         else:
-            state['tree'] = write_tree_artifacts(local_tree(), out_path.parent)
+            state['tree'] = write_tree_artifacts(local_tree(), out_path.parent, pro=state.get('shadow'))
     except Exception as w:  # the class name only, never a value
         if served_tree:
             state['tree'] = None
@@ -3581,8 +3814,15 @@ def main(env=None, *, root, argv=None, stdout=None, load_checker=None, pin_path=
                                                          % type(w).__name__))
     req_label = render.pr_requirements_file(requirements_named(env), env.get('GITHUB_WORKSPACE')) or REQUIREMENTS_FILE
     shadow_md = shadow_formalisation_markdown(state.get('shadow'), req_label)
-    if shadow_md:
-        summary += shadow_md
+    tree = pr_tree(verdict, state['tree'])
+    if env.get('GITHUB_EVENT_NAME') in CHECK_RUN_EVENTS and not (subset_lead or proposal_md) and raw_summary in summary:
+        brief = _review_comment(verdict, tree, tree_bases, state.get('shadow'), run_artifacts_url(env))
+        if brief:
+            summary = summary.replace(raw_summary, brief.removeprefix(render.PR_COMMENT_MARKER).lstrip() +
+                                      '\n<details><summary>Full check details</summary>\n\n' +
+                                      raw_summary + shadow_md + '\n</details>\n', 1)
+            shadow_md = ''
+    summary += shadow_md
     try:
         _append(env.get('GITHUB_STEP_SUMMARY'), summary)
     except OSError as w:
@@ -3590,7 +3830,7 @@ def main(env=None, *, root, argv=None, stdout=None, load_checker=None, pin_path=
     if both is not None:                               # issue #2928: the verdict's first notice reads both readings
         say('::notice title=Assure::%s' % _cmd_data('Assure: ' + both, cap=None))
     client = state.get('client')
-    pr_comment(verdict, tree=pr_tree(verdict, state['tree']),
+    pr_comment(verdict, tree=tree,
                tree_bases=(DEFAULT_URL,) + ((client.base,) if getattr(client, 'base', None) else ()), lead=subset_lead,
                report=state['report'] if state['report_on'] is True else None, verdict_file=out_path.name,
                plan=footer_plan, pg_starter=bool(proposal_md), shadow=state.get('shadow'))

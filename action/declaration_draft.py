@@ -1097,3 +1097,25 @@ def intent_markdown(profile, drafted=False):
     return '\n### Intent\n\n%s\n' % line
 
 # execution_authorized false; hardware_authorized false; industrial_release_authorized false; release_allowed false; physical_validation false; simulation true; self_approved false.
+
+
+def pro_scope_draft(graph):
+    """Project a resolved graph onto a reviewable proposal. This never accepts a declaration."""
+    paths = graph['routes']
+    guards = {}
+    for entry, record in sorted(paths.items()):
+        for step in record['chain']:
+            if step['kind'] not in ('login', 'role', 'revoked', 'tenant'):
+                continue
+            key = (step['kind'], step['path'], step['line'], step['symbol'], step['value'])
+            guards.setdefault(key, dict(step, entries=[]))['entries'].append(entry)
+    return {
+        'schema': 'assure.pro.scope-proposal/v1',
+        'stack': graph['stack'], 'app_roots': list(graph['app_roots']),
+        'routes': {entry: {k: r[k] for k in ('path', 'line', 'symbol', 'gaps')}
+                   for entry, r in sorted(paths.items())},
+        'guards': [guards[key] for key in sorted(guards)],
+        'middleware': list(graph['middleware']), 'gaps': list(graph['gaps']),
+        'confirm': ['/app_roots', '/routes', '/guards', '/middleware', '/registrations_complete'],
+        'accepted': False, 'registrations_complete': False,
+    }

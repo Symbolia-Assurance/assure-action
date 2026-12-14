@@ -1,27 +1,24 @@
 ---
 name: maintain-assurance
-description: "Run deterministic-first per-commit and per-PR continuous assurance, escalating to incremental formalisation only on requirements or binding drift."
+description: "Check changed code and update formal models when requirements or bindings change."
 ---
 
 # Maintain Continuous Assurance
 
-Use this skill on every commit and pull request to keep `requirements.md` and formal models current with minimal latency and zero redundant spend.
+Compare the change with `requirements.md`. Report what the evidence establishes and what remains unresolved.
 
 ## 1. Run fast deterministic checks first
 
-Run the core deterministic check and `POST /v1/checks/{id}/formalisation?mode=shadow`:
-
-- Doc-only or unchanged relevant commits hit the content-addressed ZDR cache at `$0.00` with zero model calls.
-- Relevant code edits run the deterministic shadow graph in under one second at `$0.10` per million input tokens.
+Run the core check first. With authorization for hosted formalisation, use `POST /v1/checks/{id}/formalisation?mode=shadow` on the completed check. Report the cache status and charge returned by the service.
 
 ## 2. Escalate incrementally only on drift or new claims
 
-Invoke hosted incremental formalisation (`auto_maintain: true` on `POST /v1/checks/{id}/formalisation?mode=shadow`, backed by Opus 5.5 `medium` over zero-retention endpoints billed at token cost plus 20% from the unified prepaid balance) only when:
+Use `auto_maintain: true` only when a paid model call is authorized and one of these conditions holds.
 
 - A commit adds or edits a clause in `requirements.md` that Pass 1 leaves `NOT ESTABLISHED`.
 - A code refactor breaks an existing formal model binding.
 
-Every returned update is validated deterministically fail-closed before caching the structured artifact (never raw customer source).
+Validate proposed updates against the original requirement. Keep unsupported claims unresolved. Never cache raw customer source.
 
 ## 3. Report status cleanly and handle low credit gracefully
 
@@ -30,12 +27,8 @@ Publish one native GitHub Check Run per commit SHA and upsert the single sticky 
 - On `402 credit_exhausted` (or `formalisation_paused: true`), keep deterministic check reporting intact at exit 0 and display the billing footer linking `https://openpremise.com/billing`.
 - On free accounts (`403 tier_required`), finish deterministic checks cleanly with no error.
 
-## 4. Local pre-commit guard and 1-step GitHub Actions setup
+## 4. Connect a repository
 
-Authenticate once across all local repositories with `assure-mcp login` (persisted at `$HOME/.config/openpremise/api_key`, mode `0600`) and run `check --diff HEAD` before pushing.
+For Hosted Pro, use `python3.14 -I -B assure-mcp.pyz login` if the local key is absent. Keep it private (mode `0600`). Only with permission for the target repo, run `gh secret set ASSURE_API_KEY < "$HOME/.config/openpremise/api_key"` without displaying the key.
 
-For 1-step GitHub Actions Pro setup on a repository:
-
-1. If `$HOME/.config/openpremise/api_key` is absent, run `assure-mcp login` once (saving mode `0600`).
-2. Push the repository secret without echoing or printing the key via `gh secret set ASSURE_API_KEY < $HOME/.config/openpremise/api_key` (zero manual paste).
-3. Write or upgrade `.github/workflows/assure.yml` to the published Assure GitHub Action at `@v0` (see the `assure` skill) targeting `https://api.openpremise.com` with Hosted Pro Pass-2 (`auto_maintain`) enabled.
+Use the Assure Action at `@v0` with `https://api.openpremise.com`. See the `assure` skill for setup and upload scope. For an authorized local check, run `python3.14 -I -B assure-mcp.pyz check --diff HEAD`.

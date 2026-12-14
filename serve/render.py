@@ -4186,6 +4186,7 @@ def bridge_premise_lines(envelope):
 def kernel_premise_lines(env):
     """Keep the grade, its evidence and the work to close it on the same obligation."""
     out = []
+    records = {}
     read = _read_set(env)
     run = (env.get('readings') or {}).get('kernel_run') if isinstance(env.get('readings'), dict) else None
     if not isinstance(run, dict) or run.get('premise_floor') not in ('general', 'strict'):
@@ -4198,6 +4199,13 @@ def kernel_premise_lines(env):
             continue
         if not (grade in ASSUMED_GRADES or (row.get(KERNEL_WORD) == TURNED_WORD and (code or interpreter))
                 or (row.get(KERNEL_WORD) in ('holds', 'disproven') and row.get('premises'))):
+            continue
+        references = row.get('premises') or ()
+        if (row.get('basis') == 'judgement' and grade == 'holds' and references and not (code or interpreter)
+                and all(not (p.get('statement') or p.get('label')) and re.fullmatch(r'[0-9a-f]{64}', str(p.get('id')))
+                        for p in references)):
+            for p in references:
+                records.setdefault(p['id'], []).append(esc(row.get('id')))
             continue
         out.append('- **%s** — %s' % (esc(row.get('id')), _esc_line(label(row[KERNEL_WORD]))))
         if grade in ASSUMED_DISPROVEN:
@@ -4236,6 +4244,11 @@ def kernel_premise_lines(env):
             places = ', '.join('%s:%s' % (place['path'], place['line']) for place in premise['places'])
             out.append('  - ' + _esc_line('%s — %s (%s)' % (premise['class'], premise['sentence'], places)))
             out.append('    - ' + _esc_line(premise['closer']))
+    if records:
+        out += ['Some results rely on judgement. Open their evidence in the proof tree for the limits.',
+                '', '<details><summary>Assumption identifiers</summary>', '']
+        out += ['- `%s` applies to %s' % (key, ', '.join(names)) for key, names in records.items()]
+        out += ['', '</details>']
     return ['### Named assumptions', '', *out, ''] if out else []
 
 
@@ -7342,7 +7355,7 @@ def _pr_plain_label(names, item):
 
 
 def _pr_holds_rows(env, holds, names):
-    """The "Still holds" table rows. Issue #3221: off the python-* profiles, the obligations that share what was
+    """The "What holds" table rows. Issue #3221: off the python-* profiles, the obligations that share what was
     checked are one row, '**<n> checks, <ids> on <machine>**', the ids in <details> past MAX_PR_GROUP; each customer
     rule keeps its own row."""
     static = _pr_static(env)
@@ -7528,7 +7541,7 @@ def _pr_sections(env, rd, repository=None, commit=None, requirements_file=None, 
                                                            else named(item)), words[kind]))
         out.append('')
     if rd['holds']:
-        out += ['### Still holds', '', '| Rule | What Assure read |', '| --- | --- |']
+        out += ['### What holds', '', '| Rule | What Assure read |', '| --- | --- |']
         out += _pr_holds_rows(env, rd['holds'][:MAX_ANNOTATIONS], names)
         out.append('')
         out += _limits_block(rd['holds'][:MAX_ANNOTATIONS])
@@ -7581,7 +7594,7 @@ def _pr_comment_markdown_body(envelope, commit=None, repository=None, tree=None,
     entries, each headed in words: one "Broken: <rule>" per broken rule (what the reading says the change does, each
     file:line linked to the commit's blob on GitHub when `repository` ('owner/name') and `commit` are known, the
     requirement as quoted with the file `requirements_file` names (issue #3149, `pr_requirements_file`), the fix), Deviations (each says whether your fail-on stops on it; a deviation is never
-    called broken), Other findings (not proven, not resolved under strict, stopped by your choice), Still holds (a
+    called broken), Other findings (not proven, not resolved under strict, stopped by your choice), What holds (a
     table: the rule, labelled by its requirement id, and what Assure checked for it), Not checked yet (one plain
     sentence per remaining rule for its reason class, "nothing for you to do" when the class is Symbolia's; only the
     rules the customer wrote when they wrote any, and never a check with nothing to check or only Symbolia's gap,

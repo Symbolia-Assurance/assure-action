@@ -31,10 +31,10 @@ The smallest job, for files you collected and committed in `collected/`; put it 
       pull-requests: write
     steps:
       - name: Check out the repository
-        uses: actions/checkout@<full commit sha of the release you trust>
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
 
       - name: Set up Python 3.14
-        uses: actions/setup-python@<full commit sha of the release you trust>
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
         with:
           python-version: "3.14"
 

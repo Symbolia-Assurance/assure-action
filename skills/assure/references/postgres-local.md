@@ -182,10 +182,10 @@ jobs:
       pull-requests: write
     steps:
       - name: Check out the repository
-        uses: actions/checkout@<full commit sha of the release you trust>
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
 
       - name: Set up Python 3.14
-        uses: actions/setup-python@<full commit sha of the release you trust>
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
         with:
           python-version: "3.14"
 
@@ -202,7 +202,7 @@ jobs:
 
       - name: Keep the verdict
         if: always()
-        uses: actions/upload-artifact@<full commit sha of the release you trust>
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
           name: assure-verdict
           path: ${{ steps.assure.outputs.verdict-path }}
@@ -214,7 +214,7 @@ For a folder made by an earlier job, this step takes the place of the checkout s
 
 ```yaml
       - name: Fetch the collected files
-        uses: actions/download-artifact@<full commit sha of the release you trust>
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
         with:
           name: collected
           path: collected

@@ -89,6 +89,7 @@ FOOTER = 'Assure'
 # two equal), the remodel call (issue #1228's on-demand recheck route, so the page and the API agree; served since
 # issue #6055, so `route_planned` is false) and the lines a page carries without a model
 FORMAL_MODEL_TIERS = ('usd_20', 'usd_200', 'usage', 'enterprise')
+PRO_LINE = 'Pro tests suggested interpretations separately. When enabled, those results appear in the run report.'
 REMODEL_ROUTE = 'POST /v1/premium/recheck'
 UPGRADE_LINE = 'This plan does not include the formal model.'      # BILL-STRINGS-1: no plan sold
 NOT_BUILT_LINE = 'Your formal model is being built; it shows here when it is ready.'
@@ -714,6 +715,10 @@ def formal_model(tier, model, repository_files=None, *, budget=None, remodel_quo
     (render.stored_methods_sentence) that this release does not evaluate stored methods."""
     if tier is None:
         return None
+    # Prepaid Pro runs a separate request after the primary check. A signed primary
+    # link conveys neither the result of that request nor access to a stored model.
+    if tier == 'pro':
+        return {'state': 'separate', 'line': PRO_LINE}
     m = model if isinstance(model, dict) and tier in FORMAL_MODEL_TIERS else {}
     found = _drift(m, repository_files)
     # PLAN-GATES-OUT-1: a profile no model is built for reads the same on every plan, before any plan is named
@@ -852,32 +857,36 @@ def _header(env, repository, commit):
 
 
 # ---------- the page ----------
-CSS = """:root{--bg:#fbfaf8;--ink:#1d1c1a;--muted:#7a746b;--faint:#b3ada3;--line:#ebe7e0;--code-bg:#efece6;
---accent:#2f5d8a;--holds:#6f7d63;--ne:#8a7650;--dis:#9b3b34;
+CSS = """:root{--bg:#fbfaf8;--ink:#1d1c1a;--muted:#625d56;--faint:#69635c;--line:#dedad3;--code-bg:#efece6;
+--accent:#2f5d8a;--holds:#2e684f;--ne:#805c21;--dis:#9b3b34;
 --font-text:-apple-system,BlinkMacSystemFont,"Segoe UI",system-ui,Roboto,"Helvetica Neue",Arial,sans-serif;
 --font-display:ui-serif,"New York",Georgia,"Times New Roman",serif;
 --font-mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
---measure:520px;--size-body:15px;--size-title:34px;--size-root:22px;--size-h2:19px;--size-small:13.5px;
+--measure:712px;--size-body:16px;--size-title:36px;--size-root:22px;--size-h2:19px;--size-small:14px;
 --size-label:12.5px;--size-code:12px;--size-body-sm:15px;--size-title-sm:29px}
-@media (prefers-color-scheme: dark){:root{--bg:#141412;--ink:#ece9e3;--muted:#9c968c;--faint:#5f5a53;--line:#2a2825;
+@media (prefers-color-scheme: dark){:root{--bg:#141412;--ink:#ece9e3;--muted:#beb8ae;--faint:#ada79e;--line:#363431;
 --code-bg:#26241f;--accent:#8fb4dc;--holds:#a3b296;--ne:#c9b07e;--dis:#e0918a}}
 *{box-sizing:border-box}html,body{margin:0}
 body{overflow-wrap:anywhere;background-color:var(--bg);color:var(--ink);font-family:var(--font-text);
 font-size:var(--size-body);line-height:1.65;-webkit-font-smoothing:antialiased}
 main{max-width:var(--measure);margin:0 auto;padding:56px 16px 72px}
 h1{font-family:var(--font-display);font-size:var(--size-title);line-height:1.2;margin:0 0 12px;font-weight:300}
-.lede{color:var(--muted);margin:0}
-.legend{display:flex;gap:20px;flex-wrap:wrap;margin:18px 0 0}.legend .w{min-width:0}
-.tools{display:flex;gap:18px;margin:28px 0 0;font-size:var(--size-label)}
+.lede{margin:8px 0}.context{font-size:var(--size-small);color:var(--muted);margin:0 0 18px}
+.tools{display:flex;gap:18px;margin:18px 0 0;font-size:var(--size-small)}
 .tools a{color:var(--muted)}.tools a:hover{color:var(--accent);text-decoration:none}
-header{margin-bottom:56px}
-section{border-top:1px solid var(--line);padding:32px 0 0;margin-bottom:48px}
-section h2{font-family:var(--font-display);font-size:var(--size-h2);font-weight:400;margin:0 0 20px}
-.root .t{font-family:var(--font-display);font-size:var(--size-root);font-weight:300;line-height:1.3}
+header{margin-bottom:24px}
+section{border-top:1px solid var(--line);padding:20px 0}
+section h2{font-family:var(--font-display);font-size:var(--size-root);font-weight:400;margin:0 0 8px}
+.group>summary{padding:10px 0 10px 20px;font-weight:550}
+.group>summary::before{top:1.2em}
+.group .group>summary,.evidence>summary{font-size:var(--size-small);font-weight:400;color:var(--accent)}
+.group .sum{margin-left:20px}.note strong{color:var(--ink)}
+.callout{border-left:3px solid var(--dis);padding-left:14px}
+.context strong{letter-spacing:.04em;color:var(--ink)}
 .sum{color:var(--muted);margin:6px 0 0;font-size:var(--size-small)}
 .row{display:flex;align-items:baseline;column-gap:16px;flex-wrap:wrap}
 .row .t{flex:1 1 60%;order:1}.row .w{order:2;margin-left:auto}.row .tag{order:3;flex-basis:100%}
-.w{flex:none;font-size:var(--size-small);white-space:nowrap}
+.w{font-size:var(--size-small)}
 .w-holds{color:var(--holds)}.w-not_established{color:var(--ne)}.w-disproven{color:var(--dis)}
 .t{overflow-wrap:anywhere;min-width:0}
 .tag{color:var(--faint);font-family:var(--font-mono);font-size:var(--size-label)}
@@ -914,7 +923,8 @@ footer{color:var(--faint);font-size:var(--size-label);padding-top:20px;border-to
 .remodel{border-top:1px solid var(--line);margin-top:24px;padding-top:18px;font-size:var(--size-small)}
 .remodel p{margin:0 0 10px}
 @media (max-width:720px){body{font-size:var(--size-body-sm)}h1{font-size:var(--size-title-sm)}
-main{padding:36px 16px 56px}header{margin-bottom:44px}dl.facts{grid-template-columns:1fr}dl.facts dd{margin-bottom:6px}}"""
+main{padding:32px 18px 48px}dl.facts{grid-template-columns:1fr}dl.facts dd{margin-bottom:6px}
+.row .t{flex-basis:100%}.row .w{margin:0}.row .tag{flex-basis:auto}}"""
 CSP = "default-src 'none'; style-src 'unsafe-inline'; img-src 'none'; base-uri 'none'; form-action 'none'"
 
 
@@ -950,15 +960,25 @@ def _evidence_html(c):
             items.append('<b>What the change does:</b> %s' % _e(ev['what']))
         if ev.get('witness'):
             items.append('<b>Counterexample:</b> %s' % _e(ev['witness']))
-    elif c.get('plain_checked') and (c['state'] == 'holds' or c.get('assumed_grades')):
+    elif c.get('plain_checked') and (c['state'] == 'holds' or c.get('assumed_grades')) and (
+            c.get('obligation') not in _ADMISSION_NAMES or c['plain_checked'] != c.get('waypoint')):
         items.append('<b>What was read:</b> %s' % _e(c['plain_checked']))
     if ev.get('locators'):
         items.append('at %s' % ', '.join(_loc(x) for x in ev['locators']))
     for f in ev.get('facts') or ():
         items.append(_e(f))
+    records = []
     for p in ev.get('premises') or ():
-        items.append('<b>%s:</b> <code>%s</code>%s' % (_e(PREMISE_LABEL), _e(p['id']),
-                                                       ''.join('; %s: %s' % (_e(k), _e(v)) for k, v in p['members'])))
+        record = '<b>%s:</b> <code>%s</code>%s' % (_e(PREMISE_LABEL), _e(p['id']),
+                   ''.join('; %s: %s' % (_e(k), _e(v)) for k, v in p['members']))
+        if re.fullmatch(r'[0-9a-f]{64}', p['id']):
+            fields = dict(p['members'])
+            statement = fields.get('statement') or fields.get('label')
+            if statement:
+                items.append('<b>Assumption</b> &middot; %s' % _e(statement))
+            records.append(record)
+        else:
+            items.append(record)
     if ev.get('premises_not_shown'):
         items.append('<b>%s:</b> %d %s' % (_e(PREMISE_LABEL), ev['premises_not_shown'], _e(PREMISES_NOT_SHOWN)))
     if c['state'] == 'holds' or c.get('assumed_grades'):
@@ -982,20 +1002,26 @@ def _evidence_html(c):
     if ev.get('bound'):
         items.append('holds within: %s' % _e(ev['bound']))
     if c['state'] == 'not_established' and not c.get('assumed_grades'):
-        items.append('<b>Not decided:</b> %s' % _e(ev.get('reason')))
-        if ev.get('action'):
-            items.append('<b>Next:</b> %s' % _e(ev['action']))
-    if req and req.get('sentence'):
+        if ev.get('reason_class') == 'line_not_matched':
+            items.append('Assure has no matching check for this requirement. Review it separately.')
+        else:
+            items.append('<b>Not decided:</b> %s' % _e(ev.get('reason')))
+            if ev.get('action'):
+                items.append('<b>Next:</b> %s' % _e(ev['action']))
+    if req and req.get('sentence') and (c.get('obligation') not in _ADMISSION_NAMES or req['sentence'] != c.get('waypoint')):
         where = 'requirement %s%s' % (_e(req.get('id')), ', <code>requirements.md:%d</code>' % req['line']
                                       if type(req.get('line')) is int else '')
         items.append('%s: <q>%s</q>' % (where, _e(req['sentence'])))
     if c['state'] == 'disproven' and ev.get('remedy'):
         items.append('<b>Fix:</b> %s' % _e(ev['remedy']))
+    if records:
+        items.append('<details class="evidence"><summary>Assumption records and identifiers</summary>%s</details>'
+                     % '<br>'.join(records))
     return '<ul class="ev">%s</ul>' % ''.join('<li>%s</li>' % i for i in items)
 
 
 def _open(state):
-    """A node that does not hold opens by default (the Director, 16 Oct 2026)."""
+    """Keep counterexamples visible."""
     return '<details open>' if state == 'disproven' else '<details>'
 
 
@@ -1102,7 +1128,120 @@ def _model_html(fm):
     return out + ['</div>', '</section>']
 
 
-def render_html(tree):
+_ADMISSION_NAMES = {
+    'ADMISSION-KEY': 'API key verification',
+    'ADMISSION-SESSION': 'Browser session lookup',
+    'ADMISSION-ANONYMOUS-HTTP': 'Anonymous trial requests',
+    'ADMISSION-ANONYMOUS-MCP': 'Anonymous MCP requests',
+}
+
+
+def check_name(obligation, fallback):
+    return _ADMISSION_NAMES.get(obligation, fallback)
+
+
+def _goal_html(g, by_id):
+    tag = _e(g.get('id')) + (' &middot; requirements.md:%d' % g['line'] if type(g.get('line')) is int else '')
+    children = [by_id[i] for i in g.get('checks') or () if i in by_id]
+    title = g.get('sentence')
+    if len(children) == 1 and children[0]['id'] == g['id'] and g['state'] != 'disproven':
+        title = check_name(children[0].get('obligation'), title)
+    return ('<li class="g n-%s">%s<summary><div class="row">%s<span class="t">%s</span>'
+            '<span class="tag">%s</span></div>%s</summary><ul class="tree">%s</ul></details></li>'
+            % (g['state'], _open(g['state']), _pill(g['state'], g.get('assumed_grades') or g.get('disproven_grades')),
+               _e(title), tag, '<div class="roll">%s</div>' % _e(g['rollup']) if g.get('rollup') else '',
+               ''.join(_check_html(c) for c in children)))
+
+
+def _proposal_state(row):
+    if row.get('status') == 'DISPROVEN':
+        return 'Contradicted'
+    if row.get('oracle_verified') is True:
+        if row.get('status') == 'HOLDS':
+            return 'Supported'
+        if row.get('status') in ('HOLDS under named premises', 'HOLDS (proved under named premises)'):
+            return 'Supported under named assumptions'
+    return 'Unresolved'
+
+
+def proposed_results(pro):
+    """Count independently checked proposals, never as decisions on the original requirements."""
+    if not isinstance(pro, dict) or pro.get('status') != 'ok':
+        return None
+    rows = pro.get('requirements')
+    if not isinstance(rows, list) or not rows or not all(isinstance(r, dict) for r in rows):
+        return None
+    states = [_proposal_state(r) for r in rows]
+    conflicts = [r for r, state in zip(rows, states) if state == 'Contradicted']
+    line = '%d supported, %d contradicted, %d unresolved.' % (
+        states.count('Supported'), len(conflicts), states.count('Unresolved'))
+    conditional = states.count('Supported under named assumptions')
+    if conditional:
+        line += ' %d more supported under named assumptions.' % conditional
+    return line, conflicts
+
+
+def _overview(t, by_id, pro):
+    goals, other = t.get('goals') or [], t.get('other_checks') or []
+    h = t.get('header') or {}
+    counts = _counts(goals or other) if goals or other else t.get('counts') or _counts([])
+    noun = 'requirement' if goals else 'check'
+    title = '%d of %s supported' % (counts['holds'], _plural(counts['checks'], noun, noun + 's'))
+    if t.get('no_reading') or not counts['checks']:
+        title = 'No result available'
+    elif counts['disproven']:
+        title = '%s contradicted by the code' % _plural(counts['disproven'], noun, noun + 's')
+    scope = 'Authentication' if h.get('profile') == 'python-auth-declared-model' else 'Code check'
+    context = [scope, h.get('repository'), (h.get('commit') or '')[:7]]
+    out = ['<p class="context"><strong>Assure</strong> &middot; %s</p>'
+           % ' &middot; '.join(_e(v) for v in context if v), '<h1>%s</h1>' % _e(title)]
+    if t.get('no_reading'):
+        out.append('<p class="callout">%s</p>' % _e(t['no_reading']))
+    if h.get('machines_refused'):
+        out.append('<p class="callout">Assure could not read part of this change. See what Assure read below.</p>')
+    if counts['disproven']:
+        out.append('<p class="callout">Review the evidence below before merging.</p>')
+    if goals and any(c['state'] == 'disproven' for c in other):
+        out.append('<p class="callout">A built-in check found a counterexample. Review it below.</p>')
+    judged = sum(c['state'] == 'holds' and c['evidence'].get('basis') == 'judgement' for c in by_id.values())
+    if judged:
+        if all(c.get('obligation') in _ADMISSION_NAMES for c in by_id.values() if c['state'] == 'holds'):
+            out.append('<p class="lede">These results depend on assumptions about Python and the account stores.</p>')
+        else:
+            out.append('<p class="lede">%s on judgement. Open a result to see the assumptions and limits.</p>'
+                       % _plural(judged, 'check relies', 'checks rely'))
+    conditional = sum(counts.get(k, 0) for k in ASSUMED_HOLDS)
+    if conditional:
+        grades = [k for k in ASSUMED_HOLDS if counts.get(k)]
+        out.append('<p class="lede">%s only under named assumptions. %s</p>'
+                   % (_plural(conditional, 'result holds', 'results hold'), _pill('not_established', grades)))
+    pending = counts['not_established']
+    if pending:
+        unmatched = sum(c['evidence'].get('reason_class') == 'line_not_matched' for c in by_id.values())
+        if goals and pending == unmatched and all(g.get('checks') == [g['id']] for g in goals):
+            out.append('<p class="lede">Assure found no matching check for %s. Review %s separately.</p>'
+                       % (_plural(pending, 'requirement', 'requirements'), 'it' if pending == 1 else 'them'))
+        else:
+            out.append('<p class="lede">%s unresolved. Open the results below to see why.</p>'
+                       % _plural(pending, noun + ' is', noun + 's are'))
+    proposed = proposed_results(pro)
+    if proposed:
+        line, conflicts = proposed
+        out.append('<p class="%s"><strong>Pro &middot; Suggested checks</strong><br>%s</p>'
+                   % ('callout' if conflicts else 'note', _e(line)))
+        out.append('<details class="group"><summary>Compare interpretations with your requirements</summary>'
+                   '<p>Each result below applies only to the suggested interpretation.</p><ul class="tree">')
+        for row in sorted(pro['requirements'], key=lambda r: _proposal_state(r) != 'Contradicted'):
+            reading = _text(row.get('reading')) or 'No interpretation was established.'
+            out.append('<li><details><summary><b>%s</b> &middot; %s</summary><p>%s</p></details></li>'
+                       % (_proposal_state(row), _e(_text(row.get('sentence'))), _e(reading)))
+        out.append('</ul></details>')
+    elif (t.get('formal_model') or {}).get('state') == 'separate':
+        out.append('<p class="note">%s</p>' % _e(t['formal_model'].get('line')))
+    return out
+
+
+def render_html(tree, *, pro=None):
     """The page for `tree` (module docstring): the header, the goals (each opening to its checks and evidence), the
     other checks the profile reads, what is not decided yet grouped by plain reason with the action that decides it,
     and what Assure read. One static document, no script, every value escaped."""
@@ -1113,46 +1252,39 @@ def render_html(tree):
            '<meta name="viewport" content="width=device-width, initial-scale=1">',
            '<meta name="color-scheme" content="light dark">',
            '<title>Assure proof tree</title>', '<style>%s</style>' % CSS, '</head>', '<body>', '<main>',
-           '<header><h1>Proof tree%s</h1>' % (': %s' % _e(h.get('profile')) if h.get('profile') else ''),
-           '<p class="lede">%s</p>' % _e(LEDE_ROWS if t.get('note') == GOALS_FROM_ROWS else LEDE),
-           '<div class="legend">%s</div>' % ''.join(_pill(s) for s in ('holds', 'not_established', 'disproven')),
+           '<header>', *_overview(t, by_id, pro),
            '<p class="tools"><a id="expand-all" href="#expand-all">Expand all</a>'
            '<a id="collapse" href="#collapse">Collapse</a></p></header>']
-    held_on = [g for g in ASSUMED_HOLDS if counts.get(g)]          # ruling T: every check holds, some on a grade
-    root = 'disproven' if counts.get('disproven') else 'holds' if counts.get('checks') and \
-        (counts.get('holds') or 0) + sum(counts[g] for g in held_on) == counts.get('checks') else 'not_established'
-    title = 'Check of %s' % (h.get('repository') or 'this repository')
-    if h.get('commit'):
-        title += ' at commit %s' % h['commit'][:7]
-    out += ['<section aria-labelledby="s-goals">', '<h2 id="s-goals">Goals</h2>',
-            '<div class="root"><div class="row">%s<span class="t">%s</span></div>' % (
-                _pill('not_established', held_on) if root == 'holds' and held_on else _pill(root), _e(title)),
-            '<p class="sum">%s</p></div>' % _sum(counts)]
-    if t.get('no_reading'):
-        out.append('<p class="note">%s</p>' % _e(t['no_reading']))
-    out.append('<ul class="tree">')
-    for g in t.get('goals') or ():
-        tag = _e(g.get('id')) + (' &middot; requirements.md:%d' % g['line'] if type(g.get('line')) is int else '')
-        kids = ''.join(_check_html(by_id[i]) for i in g.get('checks') or () if i in by_id)
-        out.append('<li class="g n-%s">%s<summary><div class="row">%s<span class="t">%s</span>'
-                   '<span class="tag">%s</span></div>%s</summary><ul class="tree">%s</ul>'
-                   '</details></li>' % (g['state'], _open(g['state']),
-                                        _pill(g['state'], g.get('assumed_grades') or g.get('disproven_grades')),
-                                        _e(g.get('sentence')), tag,
-                                        '<div class="roll">%s</div>' % _e(g['rollup']) if g.get('rollup') else '',
-                                        kids))
-    out.append('</ul>')
+    goals = t.get('goals') or []
+    out += ['<section aria-labelledby="s-goals">', '<h2 id="s-goals">%s</h2>'
+            % ('Your requirements' if goals else 'Results')]
+    groups = [('disproven', 'Contradicted by the code'), ('holds', 'Supported'),
+              ('assumed', 'Depends on named assumptions'), ('not_established', 'Unresolved')]
+    for state, label in groups:
+        group = [g for g in goals if ('assumed' if g.get('assumed_grades') else g['state']) == state]
+        if not group:
+            continue
+        opened = ' open' if state == 'disproven' or (state == 'holds' and len(group) <= 5) else ''
+        out += ['<details class="group"%s><summary>%s &middot; %d</summary>' % (opened, label, len(group)),
+                '<ul class="tree">%s</ul>' % ''.join(_goal_html(g, by_id) for g in group), '</details>']
     if t.get('note'):
         out.append('<p class="note">%s</p>' % _e(t['note']))
     out.append('</section>')
     if t.get('other_checks'):
         oc = t['other_checks']
-        out += ['<section aria-labelledby="s-other">', '<h2 id="s-other">Other checks the profile reads</h2>',
-                '<p class="sum">%s</p>' % _sum(_counts(oc)),
-                '<ul class="tree">%s</ul>' % ''.join(_check_html(c) for c in oc), '</section>']
+        n = _counts(oc)
+        out += ['<section aria-labelledby="s-other"><details class="group"%s>'
+                % (' open' if n['disproven'] or not goals else ''),
+                '<summary id="s-other">Built-in checks &middot; %d</summary>' % len(oc),
+                '<p class="sum">%s</p>' % _sum(n),
+                '<ul class="tree">%s</ul>' % ''.join(_check_html(c) for c in oc), '</details></section>']
     if t.get('not_decided'):
-        out += ['<section aria-labelledby="s-nd">', '<h2 id="s-nd">Not decided yet</h2>', '<ul class="tree">']
+        out += ['<section aria-labelledby="s-nd"><details class="group">',
+                '<summary id="s-nd">Why some checks are unresolved</summary>', '<ul class="tree">']
         for g in t['not_decided']:
+            if g['checks'] and all(x.get('cause') == 'line_not_matched' for x in g['checks']):
+                g = dict(g, reason='No matching check', action='Review these requirements separately.',
+                         checks=[dict(x, action=None) for x in g['checks']])
             rows = ''.join('<li><span class="t">%s</span> <span class="tag">%s</span>%s</li>' % (
                 _e(x['waypoint']), _e(x['id']), '' if not x.get('action') or x['action'] == g.get('action')
                 else ' &middot; next: %s' % _e(x['action'])) for x in g['checks'])
@@ -1162,7 +1294,7 @@ def render_html(tree):
                            'check' if len(g['checks']) == 1 else 'checks',
                            '<div class="roll"><b>Next:</b> %s</div>' % _e(g['action']) if g.get('action') else '',
                            rows))
-        out += ['</ul>', '</section>']
+        out += ['</ul>', '</details></section>']
     facts = [('Profile', h.get('profile')), ('Repository', h.get('repository')), ('Commit', h.get('commit')),
              ('Check', h.get('check_id')), ('First recorded', h.get('first_checked_at')),
              ('Reading', h.get('verdict_line')), ('Machines', h.get('machines')), ('Bounds', h.get('bounds')),
@@ -1170,11 +1302,15 @@ def render_html(tree):
                                                      (h.get('engine') or {}).get('release')))
                         if (h.get('engine') or {}).get('commit') else None)]
     facts += [('Not read', '%s: %s' % (r['machine'], r['reason'])) for r in h.get('machines_refused') or ()]
-    if isinstance(t.get('formal_model'), dict):         # layer 2 (Premium)
+    if (isinstance(t.get('formal_model'), dict) and t['formal_model'].get('state') != 'separate'
+            and not (t['formal_model'].get('state') == 'upgrade' and proposed_results(pro))):
         out += _model_html(t['formal_model'])
-    out += ['<section aria-labelledby="s-read">', '<h2 id="s-read">What Assure read</h2>', '<dl class="facts">']
+    out += ['<section aria-labelledby="s-read"><details class="group">',
+            '<summary id="s-read">What Assure read</summary>',
+            '<p class="lede">%s</p>' % _e(LEDE_ROWS if t.get('note') == GOALS_FROM_ROWS else LEDE) if goals else '',
+            '<b>All checks</b>', '<p class="sum">%s</p>' % _sum(counts), '<dl class="facts">']
     out += ['<dt>%s</dt><dd>%s</dd>' % (_e(k), _e(v)) for k, v in facts if v]
-    out += ['</dl>', '<p class="note">%s</p>' % _e(h.get('read')) if h.get('read') else '', '</section>',
+    out += ['</dl>', '<p class="note">%s</p>' % _e(h.get('read')) if h.get('read') else '', '</details></section>',
             '<footer>%s</footer>' % _e(FOOTER), '</main>', '</body>', '</html>', '']
     return '\n'.join(out)
 

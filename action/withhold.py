@@ -849,3 +849,38 @@ def summary_markdown(counts):
     return '\n### Withheld in the runner\n\n%s\n' % describe(counts)
 
 # execution_authorized false; hardware_authorized false; industrial_release_authorized false; release_allowed false; physical_validation false; simulation true; self_approved false.
+
+
+_SHADOW_META_BASENAMES = frozenset({
+    'COLLECTION-SIDECAR.json', 'REPOSITORY.json', 'LOOKED.json', 'LIBRARY-VERSIONS.json', 'SCOPE.json',
+})
+
+
+def shadow_inline_files(collected_files):
+    """Extract UTF-8 repo-relative {'path': '<utf8-text>'} from collected bundle files for ZDR shadow formalisation."""
+    if not isinstance(collected_files, dict) or not collected_files:
+        return {}
+    repo_prefix = 'raw/repository/'
+    has_repo = any(isinstance(k, str) and k.startswith(repo_prefix) for k in collected_files)
+    out = {}
+    for name, raw in collected_files.items():
+        if not isinstance(name, str):
+            continue
+        if has_repo:
+            if not name.startswith(repo_prefix):
+                continue
+            rel = name[len(repo_prefix):]
+        elif name.startswith('raw/'):
+            rel = name[4:]
+            if rel in _SHADOW_META_BASENAMES:
+                continue
+        else:
+            rel = name
+        if not rel or rel.startswith('/') or '\\' in rel:
+            continue
+        try:
+            text = bytes(raw).decode('utf-8') if isinstance(raw, (bytes, bytearray)) else str(raw)
+        except UnicodeDecodeError:
+            continue
+        out[rel] = text
+    return out

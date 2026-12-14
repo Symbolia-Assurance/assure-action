@@ -1,3 +1,4 @@
+# Assure release: 0.2.13
 # Assure: continuous per-commit assurance (`on: [push, pull_request]` with `concurrency: { group: assure-${{ github.ref }},
 # cancel-in-progress: true }`). Collects facts in the customer's runner, sends them to the hosted Assure API over TLS,
 # posts a native Check Run per commit SHA and upserts one sticky PR summary comment (`<!-- openpremise-assure-summary -->`),

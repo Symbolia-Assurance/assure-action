@@ -71,10 +71,10 @@ The smallest job, for files you collected and committed in `collected/` (section
       pull-requests: write
     steps:
       - name: Check out the repository
-        uses: actions/checkout@<full commit sha of the release you trust>
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
 
       - name: Set up Python 3.14
-        uses: actions/setup-python@<full commit sha of the release you trust>
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
         with:
           python-version: "3.14"
 
@@ -186,10 +186,10 @@ jobs:
       pull-requests: write
     steps:
       - name: Check out the repository
-        uses: actions/checkout@<full commit sha of the release you trust>
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
 
       - name: Set up Python 3.14
-        uses: actions/setup-python@<full commit sha of the release you trust>
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
         with:
           python-version: "3.14"
 
@@ -210,7 +210,7 @@ jobs:
 
       - name: Keep the verdict
         if: always()
-        uses: actions/upload-artifact@<full commit sha of the release you trust>
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
           name: assure-verdict
           path: ${{ steps.assure.outputs.verdict-path }}
@@ -273,10 +273,10 @@ jobs:
       DATABASE_URL: postgresql://postgres:<the CI-only superuser password>@localhost:5432/postgres
     steps:
       - name: Check out the repository
-        uses: actions/checkout@<full commit sha of the release you trust>
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
 
       - name: Set up Python 3.14
-        uses: actions/setup-python@<full commit sha of the release you trust>
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
         with:
           python-version: "3.14"
 
@@ -313,7 +313,7 @@ jobs:
 
       - name: Keep the verdict
         if: always()
-        uses: actions/upload-artifact@<full commit sha of the release you trust>
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
           name: assure-verdict
           path: ${{ steps.assure.outputs.verdict-path }}
@@ -337,7 +337,7 @@ Under the first line, one sentence says what it means in plain words. For a hist
 
 When requirements text is sent (the repository-root `requirements.md` by default, or the file the `requirements` input names), the first line adds "requirements: h hold, n not established[, d disproven]", the summary lists each requirement under the not-established list with its sentence, "R3 — "\<sentence>" — not established — missing method — \<action>", and the outputs `requirements-not-established` and `requirements-disproven` count them. A disproven requirement turns the run red ([VERDICTS.md](VERDICTS.md), section 10). A requirement checked with `http-observed-baseline` cannot hold today: the HTTP check does not yet carry a verified method and path for each endpoint, so a matched HTTP requirement reads not established with the reason class `missing_identity_binding`. `mode: local` does not read `requirements.md`: requirements are checked in `mode: api` only, and a local run that finds one says so in one notice.
 
-[FIRST-LINE-SAMPLES.md](FIRST-LINE-SAMPLES.md) shows one first line for each colour, word for word, with the meaning sentence for each colour and profile. `FIXTURES.md`, in `docs/customer/` of the Assure repository (a document the Action tree does not ship), lists for each profile the committed fixtures, the first line a development check of each one reads, sample verdicts (one with refused machines) and a sample declaration for each declared profile.
+[See example results by colour](FIRST-LINE-SAMPLES.md). To try a check with sample data, open `docs/customer/FIXTURES.md` in the Assure repository.
 
 A refused machine bounds the result and is named; a status you name in `fail-on` on its rows stops the job as on a read machine, and a reading the checker kept on it is read as not observed. `allow-partial` is still accepted and no longer changes anything.
 
@@ -356,7 +356,7 @@ Buy credit at `https://openpremise.com/billing`.
 | Input | Default | Meaning |
 |---|---|---|
 | `api-key` | none | Your Assure API key. Pass it from a secret. Leave it out when the job has `id-token: write` under `permissions:`: the Action then signs in with the workflow's GitHub identity (section 1). |
-| `api-url` | `https://api.openpremise.com` | Set this to `https://api.symbolia.ai` to use the earlier release during the 90-day rollover. The published API is `https://` only. Plain `http://` is accepted only for a loopback host (`127.0.0.1`, `::1` or `localhost`), for a local test server. |
+| `api-url` | `https://api.openpremise.com` | The published API is `https://` only. Plain `http://` is accepted only for a loopback host (`127.0.0.1`, `::1` or `localhost`), for a local test server. |
 | `mode` | `api` | `api`: the check runs on the Assure API. `feedback`: no check runs; the Action signs in, sends only the notes in `feedback`, and charges nothing. `lint`: a pre-flight that sends the same files to `POST /v1/lint` and runs no check; nothing is charged. |
 | `profile` | `postgresql-observed-baseline` | The checker profile to run. |
 | `connection` | none | libpq connection string or URI. Pass it from a secret. |
@@ -604,10 +604,10 @@ jobs:
       pull-requests: write
     steps:
       - name: Check out the repository
-        uses: actions/checkout@<full commit sha of the release you trust>
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
 
       - name: Set up Python 3.14
-        uses: actions/setup-python@<full commit sha of the release you trust>
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
         with:
           python-version: "3.14"
 
@@ -624,7 +624,7 @@ jobs:
 
       - name: Keep the verdict
         if: always()
-        uses: actions/upload-artifact@<full commit sha of the release you trust>
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
           name: assure-verdict
           path: ${{ steps.assure.outputs.verdict-path }}
@@ -636,7 +636,7 @@ For a folder made by an earlier job, this step takes the place of the checkout s
 
 ```yaml
       - name: Fetch the collected files
-        uses: actions/download-artifact@<full commit sha of the release you trust>
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
         with:
           name: collected
           path: collected
@@ -920,10 +920,10 @@ jobs:
       pull-requests: write
     steps:
       - name: Check out the repository
-        uses: actions/checkout@<full commit sha of the release you trust>
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
 
       - name: Set up Python 3.14
-        uses: actions/setup-python@<full commit sha of the release you trust>
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
         with:
           python-version: "3.14"
 
@@ -946,7 +946,7 @@ jobs:
 
       - name: Keep the verdict
         if: always()
-        uses: actions/upload-artifact@<full commit sha of the release you trust>
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
           name: assure-verdict
           path: ${{ steps.assure.outputs.verdict-path }}
@@ -1035,10 +1035,10 @@ jobs:
   assure:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@<full commit sha of the release you trust>
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
 
       - name: Set up Python 3.14
-        uses: actions/setup-python@<full commit sha of the release you trust>
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
         with:
           python-version: "3.14"
 
@@ -1051,7 +1051,7 @@ jobs:
 
       - name: Keep the verdict
         if: always()
-        uses: actions/upload-artifact@<full commit sha of the release you trust>
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
           name: assure-verdict
           path: ${{ steps.assure.outputs.verdict-path }}

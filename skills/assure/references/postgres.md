@@ -29,10 +29,10 @@ The smallest job, for files you collected and committed in `collected/` (referen
       pull-requests: write
     steps:
       - name: Check out the repository
-        uses: actions/checkout@<full commit sha of the release you trust>
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
 
       - name: Set up Python 3.14
-        uses: actions/setup-python@<full commit sha of the release you trust>
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
         with:
           python-version: "3.14"
 
@@ -142,10 +142,10 @@ jobs:
       pull-requests: write
     steps:
       - name: Check out the repository
-        uses: actions/checkout@<full commit sha of the release you trust>
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
 
       - name: Set up Python 3.14
-        uses: actions/setup-python@<full commit sha of the release you trust>
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
         with:
           python-version: "3.14"
 
@@ -166,7 +166,7 @@ jobs:
 
       - name: Keep the verdict
         if: always()
-        uses: actions/upload-artifact@<full commit sha of the release you trust>
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
           name: assure-verdict
           path: ${{ steps.assure.outputs.verdict-path }}
@@ -229,10 +229,10 @@ jobs:
       DATABASE_URL: postgresql://postgres:<the CI-only superuser password>@localhost:5432/postgres
     steps:
       - name: Check out the repository
-        uses: actions/checkout@<full commit sha of the release you trust>
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
 
       - name: Set up Python 3.14
-        uses: actions/setup-python@<full commit sha of the release you trust>
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
         with:
           python-version: "3.14"
 
@@ -269,7 +269,7 @@ jobs:
 
       - name: Keep the verdict
         if: always()
-        uses: actions/upload-artifact@<full commit sha of the release you trust>
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
           name: assure-verdict
           path: ${{ steps.assure.outputs.verdict-path }}

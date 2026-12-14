@@ -1,26 +1,43 @@
-# What a verdict claims
+# What Assure can check
 
-**Rules the collector keeps, and rules it withholds:** the collector the Action ships keeps a `pg_hba.conf` rule with a quoted name, an `@file` list or a regular-expression user (`/^...`) as written, and the check reads it. A kept rule the check cannot classify reads `representation` or `missing method` (the members of an `@file` list it does not resolve read `not observed`), not a failure, so under the default `fail-on: fails` such a run can still exit 0; choose `fails,not_collected` to make such readings stop the job. It also stops the job on a rule Assure does not decide on this profile yet; that is for Assure to do. A rule or setting it still has to withhold becomes a marker line that names its own line number and reason; the check reads that rule or setting as not observed, and the summary lists it as `not observed: <file> line N (<reason>)`. Files collected earlier with the earlier collector still stop at such a rule (`collector_refused`, exit 3 in the Action, HTTP 422 from the API): that collector withheld it whole, and Assure cannot read it. The message names the file and the line. Collect again with the Action. If you cannot: remove quotes a name does not need; write an `@file` list's names inline; use a `+group` role in place of a list; list a regular-expression user's roles by name. Otherwise, send Symbolia the file name and the line number through your Symbolia contact, so the shape is counted.
+A profile defines which rules Assure can apply to your system. The table counts available checks. Your result depends on the evidence in the files you submit. For the outcome of a particular run, see [Reading a verdict](VERDICTS.md).
+
+## Coverage by profile
+
+| Stack | Profile | Rules decided |
+|---|---|---|
+| Flask | `python-auth-declared-model`, stack `python/flask` | 8 of 8 |
+| Django | `python-auth-declared-model`, stack `python/django` | 11 of 11 |
+| FastAPI | `python-auth-declared-model`, stack `python/fastapi` | 1 of 11 |
+| Python standard-library `http.server` | `python-auth-declared-model`, stack `python/stdlib-http` | 5 of 15 |
+| Express | `typescript-express-declared-model` | 1 of 1 |
+| Next.js App Router | `typescript-nextjs-declared-model` | 1 of 1 |
+| PostgreSQL, declared | `postgresql-declared-model` | 27 of 40 |
+| PostgreSQL, observed | `postgresql-observed-baseline` | 39 of 72 |
+| HTTP endpoints, observed | `http-observed-baseline` | 9 of 16 |
+| MySQL, declared | `mysql-declared-model` | 3 of 50 |
+
+For example, the standard-library HTTP checker can evaluate five rules. One deals with access to private routes. The other four cover API keys, browser sessions, anonymous HTTP requests and anonymous MCP requests. Evidence for those four paths alone leaves the broader access question open.
+
+A rule without a supported check reads **not established**. For the list of rule IDs, see `decides` or `decides_by_stack` in `GET /v1/profiles`.
+
+## Inputs
 
 **Served today:** seven profiles. `postgresql-observed-baseline`: intent-free, from a connection or an artefacts directory. `postgresql-declared-model`: an artefacts directory (`raw/declaration.json`) or a connection with `.assure/declaration.json`. `http-observed-baseline`: an artefacts folder holding an endpoint manifest and captured response heads; the Action produces the scope binding and passes the identity key by pipe. `mysql-declared-model`: a MySQL server, from a mysql:// connection plus your declaration file (`declaration`), or an artefacts directory holding `raw/submission.json`. `python-auth-declared-model`: a Python (Flask) repository, from the checkout in one step; the Action proposes a drafted declaration in a pull request the merge accepts; FastAPI, Django and standard-library http.server repositories with your declaration. **Requires reader qualification:** `typescript-express-declared-model`: Express route guards from a JavaScript or TypeScript checkout. Checks require a matching, admitted OpenPremise reader. Without one, the check is refused: report the check id to Symbolia. **Requires reader qualification:** `typescript-nextjs-declared-model`: App Router handler checks require a qualified Next.js OpenPremise reader.
 
 **Progress:** no served profile reports progress while a check runs; a 202 to the poll is the only signal until the verdict is ready, and every `GET /v1/profiles` row says so as `progress_notes: false`.
 
-A profile is the set of rules Assure checks for one kind of system. Each rule is an obligation with an id, such as `HBA-6`. `postgresql-observed-baseline` groups its 41 obligations into eight machines, M1 to M8 (privileges, client authentication, TLS, physical replication, row-level security, SECURITY DEFINER functions, superusers and logical replication). Every reading has one of nine statuses, such as `holds`, `not_observed` or `representation`. [VERDICTS.md](VERDICTS.md) lists the statuses (section 2) and the obligations (section 5).
+## Observed PostgreSQL
 
-This page describes the claims of `postgresql-observed-baseline`; the declared profile is below, the HTTP profile's scope notes are in [the Action quick start](QUICKSTART-ACTION.md), and what each served profile never detects is listed per profile at the end of this page.
+Assure reads 41 obligations across eight areas, plus checks for known vulnerabilities. Each result names its sources, such as an observation or a published baseline. No declaration is needed. See [Known issues](KNOWN-ISSUES.md) for documented limitations.
 
 The check runs on Symbolia's server. The Action collects in your runner and sends the collected facts to the API; [DATA.md](DATA.md) says what is sent and how long it is kept. Before anything is sent, the Action replaces the text of every configuration comment with `# <withheld comment>` and every string literal in a policy expression with `'<withheld literal N>'` (except a setting name written as a standard-quoted `'name'` directly after `current_setting(`, which is sent as written); secret-bearing values are withheld whole by the collector. The check reads every file as it would have read it before the comments were withheld: a line PostgreSQL cannot parse is kept as the non-comment marker `<withheld: a line PostgreSQL cannot parse>`, which the check still counts as unparseable, or, when the check would read it as a working setting or rule, the Action stops before sending and names the file and the line. A rule or setting the collector had to withhold whole is a marker line that the check reads as not observed, never as absent or as broken; in files from the earlier collector it stops the upload (`collector_refused`) instead (see [DATA.md](DATA.md)). So does a file holding a line the earlier collector withheld whole when the collector's record, `COLLECTION-SIDECAR.json`, is not sent with it: a collector output without its sidecar cannot be checked. The Action also needs the collector's `REDACTION-MANIFEST.json` from the same run beside `raw/`, to check in your runner that the sidecar belongs to these files; the manifest is never sent. Records from another run are caught only when a file that holds a withheld line differs, byte for byte, from that run's file, so always use the sidecar and manifest written by the same collector run as `raw/` ([DATA.md](DATA.md) states the limit). A direct API caller is responsible for sending the collector's own output from one run. The file digests a verdict records are those of the files as sent. A reading that compares a policy expression with your declared predicate still compares them exactly: equal literals get the same marker within one check.
 
-Assure reads a PostgreSQL deployment and gives a reading for each of 41 reliability and safety obligations. Every premise (an input a reading used) comes from your observed system or from a pinned public baseline row, and each one names its source. You declare nothing.
+**Rules the collector keeps, and rules it withholds:** the collector the Action ships keeps a `pg_hba.conf` rule with a quoted name, an `@file` list or a regular-expression user (`/^...`) as written, and the check reads it. A kept rule the check cannot classify reads `representation` or `missing method` (the members of an `@file` list it does not resolve read `not observed`), not a failure, so under the default `fail-on: fails` such a run can still exit 0; choose `fails,not_collected` to make such readings stop the job. It also stops the job on a rule Assure does not decide on this profile yet; that is for Assure to do. A rule or setting it still has to withhold becomes a marker line that names its own line number and reason; the check reads that rule or setting as not observed, and the summary lists it as `not observed: <file> line N (<reason>)`. Files collected earlier with the earlier collector still stop at such a rule (`collector_refused`, exit 3 in the Action, HTTP 422 from the API): that collector withheld it whole, and Assure cannot read it. The message names the file and the line. Collect again with the Action. If you cannot: remove quotes a name does not need; write an `@file` list's names inline; use a `+group` role in place of a list; list a regular-expression user's roles by name. Otherwise, send Symbolia the file name and the line number through your Symbolia contact, so the shape is counted.
 
-The design treats a wrong "holds" as the worst possible outcome. When a fact is missing, the reading says so.
+## When a check is green
 
-## What a check that meets the policy claims
-
-Under the default policy (`fail-on: fails`), a check is green and exits 0 when nothing is disproven. A green check claims only this: within the bounds its first line states, nothing the rules Symbolia holds could check was disproven; every obligation that could not be established is named with what would establish it. Its first line states those bounds: the machines read, the declared premises and the version pins. Deviations from a recommendation are listed beside it. The claim covers these rules and these observations, and nothing beyond them. Uptime and behaviour under load are outside it, because no rule for them exists yet.
-
-Every machine is read: an obligation the core cannot decide reads not established on its own row, and the run is green unless something is disproven. When no obligation holds, the first line says "nothing could be established". Only a run in which nothing could be read at all is yellow and exits 3.
+With the default `fail-on: fails` policy, a green check can include unresolved rules. Look at the machines read, assumptions and version pins to see what the result covers. A run can establish nothing even if it found no counterexample. See [how the Action chooses its exit code](VERDICTS.md) for incomplete input and stricter policies.
 
 ## What a verdict claims
 
@@ -60,34 +77,9 @@ A self-hosted runner, or a collection machine, that can read the files lifts thi
 
 `postgresql-declared-model` reads against a declaration you write, `raw/declaration.json`. The collector does not write one: with an artefacts directory, add your declaration under `raw/`; with a connection in `mode: api`, commit it at `.assure/postgresql-declared-model.json` (or `.assure/declaration.json`, read second unless its `schema` is a string other than `assure.postgresql.declaration/v1`, such as python-auth's: that file is left to its own profile and named in one `::notice`; issue #3861) in the checkout (a link, or a file that is not a regular readable file, is refused `bad_input`; its `declared_predicate` literals are withheld like an artefacts directory's), and with none there (and a server major from 14 to 18) the Action checks on a declaration drafted from your database before withholding, bounded by that unaccepted draft (`declaration=unaccepted-draft`), and proposes it at `.assure/postgresql-declared-model.json` only in a pull request of its own on `assure/declaration-proposal`; merging it is the acceptance. In `mode: local` a connection alone reads `bad_input` for the missing declaration.
 
-In v0.2.0, declared PostgreSQL leaves row-security rules (RLS-1, RLS-2) and HBA-6 undecided (not established); none are read as holds.
-
 ## An empty database
 
 A new, default database reads mostly needs intent and vacuous. That means there is little to check. The 16 intent-bound obligations always need intent, and an empty database has few roles, tables or functions to look at.
-
-## Checker status
-
-The `postgresql-observed-baseline` checker is served. Some answers known to be wrong today are written up in [Known issues](KNOWN-ISSUES.md), which is not a complete list; release notes name known issues too.
-
-## What v0.2.0 decides, by profile
-
-Each count is how many of the rules in the profile's pinned claims table this release decides. A rule it does not decide reads "not established" with its reason; it is never read as holding. `GET /v1/profiles` serves the same counts as `decides` and `decides_by_stack`.
-
-| Stack | Profile | Rules decided |
-|---|---|---|
-| Flask | `python-auth-declared-model`, stack `python/flask` | 8 of 8 |
-| Django | `python-auth-declared-model`, stack `python/django` | 11 of 11 |
-| FastAPI | `python-auth-declared-model`, stack `python/fastapi` | 1 of 11 |
-| Python standard-library `http.server` | `python-auth-declared-model`, stack `python/stdlib-http` | 1 of 11 |
-| Express | `typescript-express-declared-model` | 1 of 1 |
-| Next.js App Router | `typescript-nextjs-declared-model` | 1 of 1 |
-| PostgreSQL, declared | `postgresql-declared-model` | 27 of 40 |
-| PostgreSQL, observed | `postgresql-observed-baseline` | 39 of 72 |
-| HTTP endpoints, observed | `http-observed-baseline` | 9 of 16 |
-| MySQL, declared | `mysql-declared-model` | 3 of 50 |
-
-On Assure's own 11-file standard-library HTTP submission, the native v0.2.0 checker reached the 60-second deadline before returning a verdict. The profile can decide one identity rule on supported inputs. This submission produced no rule result. Assure's separate repository self-check passed with zero failing rows. The v0.2.1 work tracks native `http.server` runtime and qualification of a Pro-key Assure check on Assure's own repository as a replacement for that release gate.
 
 ## What each profile never detects
 

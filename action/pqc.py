@@ -91,7 +91,7 @@ def checkout(root, environ, floor):
             raise Refusal('bad_input', 'provide one root REQUIREMENTS.md for the PQC check')
 
         files, total = {}, 0
-        for row in repository_manifest._ls_files(root, environ).split(b'\0'):
+        for row in repository_manifest._ls_files(root, environ, profile=PROFILE).split(b'\0'):
             if not row:
                 continue
             meta, sep, path = row.partition(b'\t')

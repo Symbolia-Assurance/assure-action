@@ -502,7 +502,7 @@ def is_own_package_json(rel):
 
 def _express_entries(top, env, *, require_complete=False, listing=None):
     """Index entries with allowed paths, before any filesystem read of a candidate."""
-    for row in (listing if listing is not None else _ls_files(top, env)).split(b'\0'):
+    for row in (listing if listing is not None else _ls_files(top, env, profile=EXPRESS_PROFILE)).split(b'\0'):
         if not row:
             continue
         meta, _, raw_path = row.partition(b'\t')
@@ -1970,9 +1970,11 @@ def snapshot_listing(entries):
     return b''.join(rows)
 
 
-def _ls_files(top, env):
+def _ls_files(top, env, *, profile=PROFILE):
     """`git ls-files -s -z` of the checkout at `top` (read only), as bytes; the typed refusal when it is no checkout."""
     child_env = {k: env[k] for k in ('PATH', 'HOME', 'SYSTEMROOT') if env.get(k)}
+    if env.get('GIT_CONFIG_NOSYSTEM') == '1':
+        child_env['GIT_CONFIG_NOSYSTEM'] = '1'
     child_env.setdefault('PATH', '/usr/bin:/bin')
     try:
         p = subprocess.run(['git', '-C', str(top), 'ls-files', '-s', '-z'], env=child_env, stdin=subprocess.DEVNULL,
@@ -1981,7 +1983,7 @@ def _ls_files(top, env):
         p = None
     if p is None or p.returncode != 0:
         raise Refusal('bad_input', 'profile %s with neither artefacts nor connection reads the checkout: run '
-                      'actions/checkout before this step' % PROFILE)
+                      'actions/checkout before this step' % profile)
     return p.stdout
 
 
@@ -2156,3 +2158,92 @@ def checkout_for_plan(top, allow, limits, env, *, draft, declaration=_UNSET):
                               'candidates': candidates}
 
 # execution_authorized false; hardware_authorized false; industrial_release_authorized false; release_allowed false; physical_validation false; simulation true; self_approved false.
+
+
+# A local Pro source scope. It shares the checkout and withholding rails, but
+# does not change any profile's upload allow-list or its shipping behavior.
+PRO_SNAPSHOT_BYTES = 24 * 1024 * 1024
+_PRO_EXTENSIONS = ('.py', '.js', '.mjs', '.cjs', '.jsx', '.ts', '.mts', '.cts', '.tsx')
+_PRO_OMIT = frozenset({'.git', '.hg', '.svn', '.next', '.venv', '.tox', '.nox', '.cache',
+                       'node_modules', '__pycache__', 'dist', 'build', 'coverage', 'vendor', 'venv'})
+_PRO_PRIVATE = re.compile(r'held[-_]?out|\.env|credential|(?:^|/)(?:\.?ssh|operator[-_][^/]+|private|\.aws|\.gnupg)(?:/|$)', re.I)
+
+
+def _pro_kind(rel):
+    parts = rel.split('/')
+    if (_PRO_PRIVATE.search(rel) or any(p.lower() in _PRO_OMIT for p in parts)
+            or not withhold.javascript_path_allowed(rel)):
+        return None
+    if parts[-1] == 'package.json':
+        return 'package'
+    schema = (parts[-1] in ('schema.prisma', 'schema.sql') or
+              ('migrations' in parts[:-1] and rel.endswith('.sql')))
+    if not schema and not rel.endswith(_PRO_EXTENSIONS) and rel != 'requirements.md':
+        return None
+    return 'source'
+
+
+def pro_sources(top, env, *, decompile_tests, is_test):
+    """Read a tracked, bounded snapshot. Cold starts never open authored requirements.
+
+    Every source blob is checked against the index. Do not trim a partial
+    program to fit a budget. Refuse changing, conflicting or oversized inputs.
+    """
+    listing = _ls_files(top, env)
+    sources, tests, requirements, withheld_tests = {}, {}, None, []
+    size = 0
+    selected = set()
+    for row in listing.split(b'\0'):
+        if not row:
+            continue
+        meta, _, raw = row.partition(b'\t')
+        try:
+            rel = raw.decode('utf-8')
+            mode, blob, stage = meta.decode('ascii').split()
+        except (UnicodeError, ValueError):
+            raise Refusal('bad_input', 'Resolve the non-UTF-8 or inconsistent checkout index.') from None
+        if rel == 'requirements.md' and decompile_tests:
+            continue
+        category = _pro_kind(rel)
+        if not category:
+            continue
+        test = is_test(rel)
+        if test and not decompile_tests:
+            continue
+        if (stage != '0' or mode not in ('100644', '100755') or len(rel) > 512 or rel.casefold() in selected
+                or not rel.isprintable() or any(ord(c) < 32 for c in rel)):
+            raise Refusal('bad_input', f'{rel}:1 module — Resolve links, duplicate names or unmerged sources.', path=rel)
+        selected.add(rel.casefold())
+        if len(selected) > 2048:
+            raise Refusal('oversize_input', f'{rel}:1 module — Split the checkout into complete application scopes.')
+        try:
+            data = checkout_file_bytes(top, rel, min(2 << 20, PRO_SNAPSHOT_BYTES - size))
+        except Refusal as exc:
+            if exc.outcome == 'oversize_input':
+                advice = 'Split this file or use a smaller complete application scope.'
+            else:
+                advice = 'Restore a readable regular file in the tracked checkout.'
+            raise Refusal(exc.outcome, f'{rel}:1 module — {advice} {exc.reason}', **exc.detail) from None
+        if data is None:
+            raise Refusal('bad_input', f'{rel}:1 module — Restore the tracked source.', path=rel)
+        oid = hashlib.sha256(b'blob %d\0' % len(data) + data).hexdigest() if len(blob) == 64 else git_blob_id(data)
+        if oid != blob:
+            raise Refusal('bad_input', f'{rel}:1 module — Resolve source drift against the Git index.', path=rel)
+        size += len(data)
+        try:
+            withhold.check_express_file(withhold.EXPRESS_REPOSITORY_PREFIX + rel, data, _pro_kind)
+        except Refusal as exc:
+            if not test:
+                raise Refusal(exc.outcome, f'{rel}:1 module — Review the withheld source. {exc.reason}',
+                              **exc.detail) from None
+            # A blocked test cannot propose a clause. It never changes the
+            # production read set and no test contents leave this collector.
+            withheld_tests.append(rel)
+            continue
+        if rel == 'requirements.md':
+            requirements = data.decode('utf-8-sig')
+        else:
+            (tests if test else sources)[rel] = data
+    if listing != _ls_files(top, env):
+        raise Refusal('bad_input', 'Checkout index changed while selecting the application. Retry on a stable checkout.')
+    return sources, tests, requirements, sorted(withheld_tests)

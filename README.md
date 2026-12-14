@@ -1,12 +1,18 @@
 # Assure GitHub Action
 
-Assure brings formal verification to pull requests and AI coding agents — returning machine-checked `HOLDS`, `DISPROVEN`, or `NOT ESTABLISHED` verdicts on every run. Every deterministic decision is backed by the Apache-2.0 OpenPremise Rust kernel (`https://github.com/OpenPremise/openpremise`) and Lean 4.35.0 proofs.
+Assure checks a pull request against the requirements you give it. Read each result with its evidence and any assumptions. A check can return `HOLDS`, `DISPROVEN` or `NOT ESTABLISHED`. A green job alone does not establish every requirement.
 
-**Agent skill:** Give your coding agent `skills/assure/SKILL.md` for guided repository setup and remediation.
+## Check a pull request
 
-## GitHub Actions quickstart
+This example checks post-quantum cryptography (PQC). It sends screened, tracked source and configuration files to Assure. Review [what leaves the runner](docs/DATA.md) before enabling uploads. For a web app or database, use the [stack guide](docs/QUICKSTART-ACTION.md).
 
-Use GitHub OIDC (`id-token: write`, `$5` starter credit with no API key) or pass `ASSURE_API_KEY` for Hosted Pro continuous formalisation (`formalise: auto` runs automatically when `requirements.md` is present):
+Put this requirement in one root file named `REQUIREMENTS.md`.
+
+```text
+- All encryption and cryptographic connections across our stack must use post-quantum cryptography.
+```
+
+Save the workflow as `.github/workflows/assure.yml`. GitHub OIDC supplies the identity for the run.
 
 ```yaml
 on:
@@ -28,37 +34,38 @@ jobs:
       id-token: write
       pull-requests: write
     steps:
-      - uses: actions/checkout@<full commit sha of the release you trust>
-      - uses: actions/setup-python@<full commit sha of the release you trust>
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
         with:
           python-version: "3.14"
       - uses: Symbolia-Assurance/assure-action@v0
         with:
-          api-key: ${{ secrets.ASSURE_API_KEY }}
-          formalise: auto
+          profile: pqc-all-boundaries
+          send-pqc-files: "true"
 ```
 
-Pin `@v0` to follow releases automatically, or freeze a 40-hex commit SHA (`gh api repos/Symbolia-Assurance/assure-action/commits/v0 -q .sha`).
+`@v0` follows releases. For a fixed version, replace `v0` with the commit from `gh api repos/Symbolia-Assurance/assure-action/commits/v0 -q .sha`.
 
-## Remote and Local MCP
+A PQC check needs matching declarations. It exits successfully only when the result holds at the chosen floor. Read the open premises before relying on it. To check a deployed service, you also need evidence of its active configuration.
 
-**Remote MCP (Streamable HTTP):** connect any MCP client directly to `https://mcp.openpremise.com/mcp`.
+## Use Assure in an editor
 
-**Local MCP (`assure-mcp.pyz`):** download the latest standalone archive and checksum, verify, sign in once across all projects, and register with your agent:
+Connect a remote MCP client to `https://mcp.openpremise.com/mcp`. Call `list_profiles` to see the supported inputs. For guided setup, give your agent `skills/assure/SKILL.md`.
+
+For a local checkout, run these commands from the repository root with Python 3.14 and Git installed. The client reads files locally and sends the selected evidence to the hosted API.
 
 ```sh
+set -e
 curl -fsSLO https://github.com/Symbolia-Assurance/assure-action/releases/latest/download/assure-mcp.pyz
 curl -fsSLO https://github.com/Symbolia-Assurance/assure-action/releases/latest/download/assure-mcp.pyz.sha256
 shasum -a 256 -c assure-mcp.pyz.sha256
-python3 assure-mcp.pyz login
-claude mcp add assure -- python3.14 -I -B "$ASSURE_MCP_ARCHIVE" --repo "$ASSURE_REPO_ROOT" --api-url https://api.openpremise.com
+python3.14 -I -B assure-mcp.pyz status --repo .
+claude mcp add assure -- python3.14 -I -B "$PWD/assure-mcp.pyz" --repo "$PWD"
 ```
 
-Optional local pre-commit hook to catch `DISPROVEN` before `git push`:
+Keyless checks are available. To use a paid account, run `python3 assure-mcp.pyz login` with Python 3.14. [MCP setup](docs/MCP.md) explains permissions, limits and the inputs each check sends.
 
-```sh
-printf '#!/bin/sh\npython3.14 -I -B assure-mcp.pyz check --diff HEAD --repo . --api-url https://api.openpremise.com\n' > .git/hooks/pre-commit && chmod +x .git/hooks/pre-commit
-```
+For a local application check before committing, run `python3.14 -I -B assure-mcp.pyz check --diff HEAD`. If you automate this in `.git/hooks/pre-commit`, preserve any existing checks and review which files will be sent.
 
 ## Supported stacks
 
@@ -67,29 +74,29 @@ printf '#!/bin/sh\npython3.14 -I -B assure-mcp.pyz check --diff HEAD --repo . --
 | Python (Flask, Django, FastAPI, stdlib HTTP) | `python-auth-declared-model` | Route guards, session and auth invariants against your declaration (Flask auto-drafts in a PR) |
 | JavaScript and TypeScript (Express, Next.js) | `typescript-express-declared-model`, `typescript-nextjs-declared-model` | Express route guards and Next.js App Router handlers (requires qualified OpenPremise reader) |
 | PostgreSQL (14 to 18) | `postgresql-observed-baseline`, `postgresql-declared-model` | Live catalog and config facts against pinned baselines or `raw/declaration.json` |
-| MySQL (8.0 and 8.4) | `mysql-declared-model` | Connection and `raw/submission.json` security invariants across 7 machines |
+| MySQL (8.0 and 8.4) | `mysql-declared-model` | Connection settings and declarations in `raw/submission.json` |
 | HTTP endpoints | `http-observed-baseline` | Captured response headers, TLS and security headers offline with scope binding |
-| Post-Quantum Cryptography (11 packs) | 11 PQC `.oppack` packs | Quantum-resistant key exchange, signatures, cipher suites and migration readiness |
-| Custom `requirements.md` (Hosted Pro) | `formalise: auto` | Continuous shadow formalisation of natural-language requirements with `$0.00` caching on unchanged commits |
+| Post-Quantum Cryptography (11 packs) | `pqc-all-boundaries` | Quantum-resistant key exchange, signatures, cipher suites and migration readiness |
+| Custom `requirements.md` (Hosted Pro) | `formalise: auto` | Checks unresolved requirements separately with a Pro key. Fresh checks may incur usage charges. |
 
-## Exit codes
+## Application and database exit codes
 
 | Code | Meaning |
 |---|---|
-| `0` | Green — nothing examined was disproven within the reported bounds (or `fail-on` excluded it). |
-| `1` | Red — at least one obligation is `DISPROVEN` (or a prove-class or `fail-on` status triggered). |
-| `2` | Red — invalid input, missing or revoked API key, or missing `id-token: write` permission. |
-| `3` | Yellow — nothing could be established, a typed refusal stopped the run, or `mode: lint` ran on a pull request. |
+| `0` | No blocking result within the reported scope. |
+| `1` | A requirement failed or the configured policy blocked the check. |
+| `2` | Invalid input, missing or revoked API key, or missing `id-token: write` permission. |
+| `3` | Nothing could be established, a typed refusal stopped the run, or `mode: lint` ran on a pull request. |
 
 A `fails` reading on a read machine is red whatever `fail-on` says. A status you name in `fail-on` also turns the reading red and sets the exit.
 
-## Documentation and Links
+## Documentation
 
 - [Full Technical Reference](docs/REFERENCE.md) — all inputs, outputs, privacy and withholding guarantees, free modes, per-profile file caps, and job-log format contracts
-- Guides: [Quickstart](docs/QUICKSTART-ACTION.md), [One-page first run](docs/FIRST-RUN-ACTION.md), [MCP setup](docs/MCP.md), [Beta tester brief](docs/BETA-TESTER-BRIEF.md)
+- Guides: [Quickstart](docs/QUICKSTART-ACTION.md), [One-page first run](docs/FIRST-RUN-ACTION.md), [MCP setup](docs/MCP.md), [First evaluation](docs/BETA-TESTER-BRIEF.md)
 - Reference pages: [Reading verdicts](docs/VERDICTS.md), [Scope and claims](docs/SCOPE.md), [Data and privacy](docs/DATA.md), [Known issues](docs/KNOWN-ISSUES.md)
 - Website and API: `https://openpremise.com` (`https://api.openpremise.com`)
-- Open-source kernel and proofs (Apache-2.0): `https://github.com/OpenPremise/openpremise`
+- Open-source kernel and Lean 4.35.0 models (Apache-2.0) `https://github.com/OpenPremise/openpremise`
 - Dataset and benchmarks: `https://huggingface.co/datasets/OpenPremise/openpremise`
 
 ## Licence
