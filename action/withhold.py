@@ -116,6 +116,7 @@ from serve.faithful import (DECLARATION, HBA_TYPES, INCLUDES, REDACTED_LINE, SID
                             _resolve, conf_reading, continuation, grammars, setting_locations)
 from serve import faithful
 from serve.outcomes import Refusal, malformation
+from serve.secrets import TEMPLATED_MAX, filled_by_literal, untemplated
 
 WITHHELD_COMMENT = '# <withheld comment>'
 UNPARSEABLE_MARK = '<withheld: a line PostgreSQL cannot parse>'
@@ -170,6 +171,8 @@ _EXPRESS_SECRET_QUERY = re.compile(
     r'|credential|signature|sig|x-(?:amz|goog)-(?:credential|signature|security-token))=',
     re.IGNORECASE,
 )
+_MASKED_PASSWORD = re.compile(r'\*{3,}|x{6,}|X{6,}')       # a masked example password (serve/secrets.py placeholders)
+_HEX_DIGITS = frozenset('0123456789abcdefABCDEF')
 
 
 
@@ -672,9 +675,30 @@ def _express_credential_text(text):
     for match in _EXPRESS_URL.finditer(text):
         tail = match.group().split('//', 1)[1]
         authority = re.split(r'[/#?]', tail, maxsplit=1)[0]
-        if '@' in authority or _EXPRESS_SECRET_QUERY.search(tail):
+        if _express_userinfo_credential(authority, filled_by_literal(text, match.end())) \
+                or _EXPRESS_SECRET_QUERY.search(tail):
             return True
     return False
+
+
+def _express_userinfo_credential(authority, filled=False):
+    """A URL's user information carries a credential when it is longer than TEMPLATED_MAX characters, holds a password
+    other than a mask (***, xxxxxx), or has a user part shaped like an access token: 16 or more characters with a digit,
+    both letter cases, or only hex digits. A plain account name (postgres@, git@, guest@) is not a secret, and a bare
+    template reference ({name}, ${name}, %s) is filled in at run time, so neither counts; a reference with a default
+    (${NAME:-value}) keeps the default, which counts as a password."""
+    userinfo, at, _host = authority.rpartition('@')
+    if not at:
+        return False
+    if len(userinfo) > TEMPLATED_MAX:
+        return True
+    user, colon, password = untemplated(userinfo).partition(':')
+    if password and not _MASKED_PASSWORD.fullmatch(password):
+        return True
+    if filled and ':' in userinfo and userinfo.partition(':')[2]:
+        return True                      # the password's template is filled by a string literal on the same line
+    return len(user) >= 16 and (any(c.isdigit() for c in user) or (user.lower() != user and user.upper() != user)
+                                or all(c in _HEX_DIGITS for c in user))
 
 
 def _express_json_credentials(doc):

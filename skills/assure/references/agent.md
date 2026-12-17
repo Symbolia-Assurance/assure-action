@@ -30,7 +30,7 @@ When an agent sets up or runs the Action for you, these rules hold for it, as th
 
 ## Local MCP setup
 
-Set up both surfaces in this session. Keep GitHub Actions on OIDC with `id-token: write` and leave the `api-key` input unset. Register `assure` in the current coding agent's local MCP configuration. Open the v0.2.0 release page at `https://github.com/Symbolia-Assurance/assure-action/releases/tag/v0.2.0`. Download assure-mcp.pyz and its SHA-256 checksum into the same directory. Run `shasum -a 256 -c assure-mcp.pyz.sha256` and continue when it prints `assure-mcp.pyz: OK`. For local setup, see `docs/MCP.md`. Resolve `ASSURE_MCP_ARCHIVE` and `ASSURE_REPO_ROOT` to the actual absolute paths before registering. With Claude Code, run:
+Set up both surfaces in this session. Keep GitHub Actions on OIDC with `id-token: write` and leave the `api-key` input unset. Register `assure` in the current coding agent's local MCP configuration. Open the latest release page at `https://github.com/Symbolia-Assurance/assure-action/releases/latest`. Download assure-mcp.pyz and its SHA-256 checksum into the same directory. Run `shasum -a 256 -c assure-mcp.pyz.sha256` and continue when it prints `assure-mcp.pyz: OK`. For local setup, see `docs/MCP.md`. Resolve `ASSURE_MCP_ARCHIVE` and `ASSURE_REPO_ROOT` to the actual absolute paths before registering. With Claude Code, run:
 
 ```sh
 claude mcp add assure -- python3.14 -I -B "$ASSURE_MCP_ARCHIVE" --repo "$ASSURE_REPO_ROOT" --keyless --api-url https://api.openpremise.com

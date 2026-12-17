@@ -5112,6 +5112,18 @@ PR_UNCHECKED_WORDS[NOT_DECIDED] = NOT_DECIDED_WORDS + '; nothing here says it is
 PR_UNCHECKED_WORDS[NOT_BUILT] = NOT_BUILT_WORDS          # STATUS-TRUTH-1: CLASS_OWNERS names neither class, so no
 PR_UNCHECKED_WORDS[PART_UNREAD] = PART_UNREAD_WORDS      # "nothing for you to do" is added to either
 PR_UNCHECKED_FALLBACK = 'the check could not decide this yet; the job summary gives the reason'
+# The Next.js road serves every claim the core left not established as missing_method, ours (serve/kernel_nextjs.py
+# rows_of; serve/kernel_status.py tables no not-established row for the profile). Its one rule is the sign-in rule, so
+# the sentence says why it was not decided, that a handler may still be open, and the step a person can take until it
+# is (`_pr_unchecked_words`), in place of the class's own sentence and NOTHING_TO_DO. A row that names assumed code
+# (`act`), or a caller with no row, reads NEXTJS_NOT_DECIDED_WORDS, which names no cause: the assumed code is the cause.
+NEXTJS_PROFILE = 'typescript-nextjs-declared-model'      # serve/kernel_status.py NEXTJS (the Action ships no kernel_status)
+NEXTJS_NO_METHOD_WORDS = ('Assure has no method yet for this shape of Next.js app, so a route handler may still answer '
+                          'without sign-in')
+NEXTJS_NOT_DECIDED_WORDS = ('Assure did not decide the rule for this Next.js app, so a route handler may still answer '
+                            'without sign-in')
+NEXTJS_NO_METHOD_STEP = ('until Assure decides it, confirm that each private route checks sign-in in middleware or in '
+                         'its handler')
 # Journey F14 (#4994): the one-route promises the setup draft writes for Premium (serve/setup_draft.py PAID_CLASSES).
 # Premium decides each as a `route_requires` method; the free check cannot bind a sentence to one route
 # (requirements_compiler.WHY_SPECIFIC). Rows use the ordinary not-established wording; the footer counts these rows.
@@ -5605,7 +5617,9 @@ def _pr_unchecked_words(env, cls, coverage=False, paid=False, row=None):
     """The plain sentence for a reason class; "nothing for you to do" when the class is Symbolia's, and "your agent
     can propose coverage" in its place for a row whose coverage step is set (issue #4363). codex-conflicts 4229: a row
     the footer counts as paid-supported (`_pr_paid_row`) has a step, the footer's Premium plan, so it reads the plain
-    sentence alone, neither "nothing for you to do" nor a coverage proposal."""
+    sentence alone, neither "nothing for you to do" nor a coverage proposal. A Next.js missing_method row reads
+    NEXTJS_NO_METHOD_WORDS (NEXTJS_NOT_DECIDED_WORDS when it names assumed code or no row is given) and, where neither
+    of those steps is set, NEXTJS_NO_METHOD_STEP in place of "nothing for you to do"."""
     s = 'app' if _pr_static(env) else 'system'
     if cls == 'vacuous' and not _pr_static(env):
         words = PR_VACUOUS_OBSERVED.format(s=s)
@@ -5615,12 +5629,16 @@ def _pr_unchecked_words(env, cls, coverage=False, paid=False, row=None):
         words = BASELINE_DISAGREE_UNCHECKED      # STEP-WORDS-1: the record disagrees about this release
     elif row is not None and kernel_pair_words(env, row) is not None:     # DECLARATION-JUDGE-1: any class; was
         words = kernel_pair_words(env, row)     # cls == 'representation' and ...; STEP-WORDS-1; NOT-DECIDED-PAIR-WORDS-1
+    elif cls == 'missing_method' and env.get('profile') == NEXTJS_PROFILE:    # the sign-in rule was not decided
+        words = NEXTJS_NO_METHOD_WORDS if row is not None and not row.get('act') else NEXTJS_NOT_DECIDED_WORDS
     else:
         words = PR_UNCHECKED_WORDS.get(cls, PR_UNCHECKED_FALLBACK).format(s=s)
     if paid:
         return words.replace('; ' + NOTHING_TO_DO, '')
     if coverage:
         return words.replace('; ' + NOTHING_TO_DO, '') + '; ' + PROPOSE_COVERAGE
+    if words in (NEXTJS_NO_METHOD_WORDS, NEXTJS_NOT_DECIDED_WORDS):
+        return words + '; ' + NEXTJS_NO_METHOD_STEP
     if CLASS_OWNERS.get(cls) == 'symbolia' and NOTHING_TO_DO not in words:
         words += '; ' + NOTHING_TO_DO
     return words
