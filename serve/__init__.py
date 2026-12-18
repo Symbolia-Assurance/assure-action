@@ -20,7 +20,7 @@ import sys
 sys.dont_write_bytecode = True
 
 # Single release version for HTTP and stdio. The Action and Cargo mirrors are checked in CI.
-__version__ = '0.2.17'
+__version__ = '0.3.0'
 
 FLAGS = {'execution_authorized': False, 'hardware_authorized': False, 'industrial_release_authorized': False,
          'release_allowed': False, 'physical_validation': False, 'simulation': True, 'self_approved': False}

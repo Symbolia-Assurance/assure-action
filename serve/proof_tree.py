@@ -1164,6 +1164,223 @@ def _proposal_state(row):
     return 'Unresolved'
 
 
+_PRO_RULE_PREFIX = re.compile(r'^([A-Za-z][A-Za-z0-9_.-]{0,24})(?:\s*\[[^\]\n]{1,40}\])?\s*:\s*(.*)$')
+
+
+def _pro_split_rule(sentence, fallback_id=None):
+    text = _text(sentence) or ''
+    rid = _text(fallback_id) or ''
+    m = _PRO_RULE_PREFIX.match(text)
+    if m:
+        head_id, rest = m.group(1), m.group(2).strip()
+        if not rid or rid == head_id:
+            return head_id, rest or text
+    return rid, text
+
+
+def _pro_norm(text):
+    return ' '.join((_text(text) or '').lower().split())
+
+
+def _pro_same_requirement(goal, row):
+    g_line, r_line = goal.get('line'), row.get('requirement_line')
+    if type(g_line) is not int or type(r_line) is not int or g_line != r_line:
+        return False
+    gid, g_sent = _text(goal.get('id')) or '', _text(goal.get('sentence')) or ''
+    r_id, r_sent = _pro_split_rule(row.get('sentence'), row.get('id'))
+    if gid and r_id and gid != r_id:
+        return False
+    return bool(g_sent and _pro_norm(g_sent) == _pro_norm(r_sent))
+
+
+def _pro_goal_matches(goal, row):
+    if _pro_same_requirement(goal, row):
+        return True
+    g_line, r_line = goal.get('line'), row.get('requirement_line')
+    if type(g_line) is int and g_line > 0 and type(r_line) is int and r_line > 0 and g_line == r_line:
+        gid = _text(goal.get('id')) or ''
+        rid, _ = _pro_split_rule(row.get('sentence'), row.get('id'))
+        if not gid or not rid or gid == rid:
+            return True
+    gid = _text(goal.get('id')) or ''
+    rid, r_sent = _pro_split_rule(row.get('sentence'), row.get('id'))
+    if gid and rid and gid == rid:
+        return True
+    g_sent = _pro_norm(goal.get('sentence'))
+    return bool(g_sent and g_sent == _pro_norm(r_sent))
+
+
+def _pro_witness_text(row):
+    explicit_loc = ''
+    path = row.get('path') or row.get('file') or row.get('location')
+    line = row.get('code_line') if type(row.get('code_line')) is int else row.get('line')
+    if isinstance(path, str) and path.strip():
+        explicit_loc = '%s:%d' % (path.strip(), line) if type(line) is int and line > 0 else path.strip()
+
+    def _extract(val):
+        if isinstance(val, str) and val.strip():
+            return val.strip()
+        if isinstance(val, dict):
+            loc = ''
+            p = val.get('path') or val.get('file')
+            ln = val.get('line')
+            if isinstance(p, str) and p.strip():
+                loc = '%s:%d' % (p.strip(), ln) if type(ln) is int and ln > 0 else p.strip()
+            for k in ('summary', 'message', 'detail', 'reason', 'snippet', 'evidence', 'explanation'):
+                part = val.get(k)
+                if isinstance(part, str) and part.strip():
+                    return ('%s: %s' % (loc, part.strip())) if loc else part.strip()
+            if loc:
+                return loc
+        return ''
+
+    body = ''
+    for k in ('witness', 'counterexample', 'finding', 'reading'):
+        found = _extract(row.get(k))
+        if found:
+            body = found
+            break
+    if not body:
+        for sub in row.get('sub_claims') or ():
+            if isinstance(sub, dict) and sub.get('status') == 'DISPROVEN':
+                for k in ('witness', 'counterexample', 'reason', 'evidence', 'canonical_claim'):
+                    found = _extract(sub.get(k))
+                    if found:
+                        body = found
+                        break
+                if body:
+                    break
+        if not body:
+            body = _extract(row.get('reason')) or _extract(row.get('canonical_claim'))
+    if explicit_loc and body and not body.startswith(explicit_loc):
+        return '%s — %s' % (explicit_loc, body)
+    return body or explicit_loc or 'Contradicted by checked code.'
+
+
+def _pro_row_html(entry):
+    state = entry['state']
+    pill = ('<span class="w w-disproven">disproven &middot; Pro premised</span>'
+            if state == 'disproven'
+            else '<span class="w w-holds">holds &middot; Pro premised (A7/A8)</span>')
+    rid = entry.get('id') or 'Pro'
+    line = entry.get('line')
+    tag = _e(rid) + (' &middot; requirements.md:%d' % line if type(line) is int and line > 0 else '')
+    title = entry.get('sentence') or 'Suggested Pro check'
+    ev = []
+    if state == 'disproven' and entry.get('witness'):
+        ev.append('<li><b>Counterexample:</b> %s</li>' % _e(entry['witness']))
+    if entry.get('paired_core_holds'):
+        ev.append('<li><b>Direct check conflict:</b> A direct check supported this requirement; verify before editing code.</li>')
+    if entry.get('reading') and entry.get('reading') != entry.get('witness'):
+        ev.append('<li><b>Reading:</b> %s</li>' % _e(entry['reading']))
+    premises = entry.get('premises') or ()
+    if premises:
+        ev.append('<li><b>Named premises (A7/A8):</b> %s</li>' % _e('; '.join(premises)))
+    else:
+        ev.append('<li><b>Basis:</b> Premised Pro reading (A7/A8 — distinct from unconditional direct theorems).</li>')
+    opened = ' open' if state == 'disproven' else ''
+    return ('<li class="g n-%s"><details%s><summary><div class="row">%s<span class="t">%s</span>'
+            '<span class="tag">%s</span></div></summary><ul class="ev">%s</ul></details></li>'
+            % (state, opened, pill, _e(title), tag, ''.join(ev)))
+
+
+def _merge_pro_view(goals, pro):
+    """Merge Core goals with Pro rows using the exact PR comment deduplication & fail-closed rules."""
+    if not isinstance(pro, dict) or pro.get('status') not in ('ok', 'paused', 'credit_exhausted'):
+        return None
+    raw_rows = pro.get('requirements')
+    if not isinstance(raw_rows, list) or not raw_rows:
+        return None
+    core_disproven = [g for g in goals if not g.get('assumed_grades') and g.get('state') == 'disproven']
+    core_holds = [g for g in goals if not g.get('assumed_grades') and g.get('state') == 'holds']
+    core_assumed = [g for g in goals if g.get('assumed_grades')]
+    core_unresolved = [g for g in goals if not g.get('assumed_grades') and g.get('state') == 'not_established']
+
+    pro_disproven = []
+    pro_holds = []
+    matched_unresolved = set()
+    extra_unresolved = 0
+
+    for row in raw_rows:
+        if not isinstance(row, dict):
+            continue
+        pstate = _proposal_state(row)
+        rid, sent = _pro_split_rule(row.get('sentence'), row.get('id'))
+        req_line = row.get('requirement_line') if type(row.get('requirement_line')) is int else None
+        premises = [p for p in (row.get('premises') or ()) if isinstance(p, str) and p.strip()]
+        reading = _text(row.get('reading'))
+        paired_holds = any(_pro_same_requirement(h, row) for h in core_holds)
+
+        if pstate == 'Contradicted':
+            if any(_pro_goal_matches(d, row) for d in core_disproven):
+                continue
+            for idx, ug in enumerate(core_unresolved):
+                if idx not in matched_unresolved and _pro_goal_matches(ug, row):
+                    matched_unresolved.add(idx)
+                    if not rid and ug.get('id'):
+                        rid = _text(ug.get('id'))
+                    if req_line is None and type(ug.get('line')) is int:
+                        req_line = ug['line']
+                    if not sent and ug.get('sentence'):
+                        sent = _text(ug.get('sentence'))
+                    break
+            pro_disproven.append({
+                'state': 'disproven', 'id': rid, 'line': req_line, 'sentence': sent,
+                'witness': _pro_witness_text(row), 'reading': reading, 'premises': premises,
+                'paired_core_holds': paired_holds,
+            })
+            continue
+
+        if pstate in ('Supported', 'Supported under named assumptions'):
+            if any(_pro_goal_matches(h, row) for h in core_holds) or any(_pro_goal_matches(h, row) for h in core_assumed):
+                continue
+            if any(_pro_goal_matches(d, row) for d in core_disproven):
+                continue
+            for idx, ug in enumerate(core_unresolved):
+                if idx not in matched_unresolved and _pro_goal_matches(ug, row):
+                    matched_unresolved.add(idx)
+                    if not rid and ug.get('id'):
+                        rid = _text(ug.get('id'))
+                    if req_line is None and type(ug.get('line')) is int:
+                        req_line = ug['line']
+                    if not sent and ug.get('sentence'):
+                        sent = _text(ug.get('sentence'))
+                    break
+            pro_holds.append({
+                'state': 'holds', 'id': rid, 'line': req_line, 'sentence': sent,
+                'reading': reading, 'premises': premises, 'paired_core_holds': False,
+            })
+            continue
+
+        if (any(_pro_goal_matches(h, row) for h in core_holds)
+                or any(_pro_goal_matches(h, row) for h in core_assumed)
+                or any(_pro_goal_matches(d, row) for d in core_disproven)
+                or any(_pro_goal_matches(ug, row) for ug in core_unresolved)):
+            continue
+        extra_unresolved += 1
+
+    n_core_holds = len(core_holds)
+    n_core_assumed = len(core_assumed)
+    n_pro_holds = len(pro_holds)
+    n_disproven = len(core_disproven) + len(pro_disproven)
+    n_overlap = sum(1 for item in pro_disproven if item.get('paired_core_holds'))
+    n_holds = n_core_holds + n_core_assumed + n_pro_holds
+    n_unresolved = (len(core_unresolved) - len(matched_unresolved)) + extra_unresolved
+    n_total = n_disproven + n_holds - n_overlap + n_unresolved
+    return {
+        'pro_disproven': pro_disproven,
+        'pro_holds': pro_holds,
+        'matched_unresolved_ids': {id(core_unresolved[i]) for i in matched_unresolved},
+        'n_disproven': n_disproven,
+        'n_holds': n_holds,
+        'n_core_holds': n_core_holds,
+        'n_core_assumed': n_core_assumed,
+        'n_pro_holds': n_pro_holds,
+        'n_unresolved': n_unresolved,
+        'n_total': n_total,
+    }
+
+
 def proposed_results(pro):
     """Count independently checked proposals, never as decisions on the original requirements."""
     if not isinstance(pro, dict) or pro.get('status') != 'ok':
@@ -1181,25 +1398,44 @@ def proposed_results(pro):
     return line, conflicts
 
 
-def _overview(t, by_id, pro):
+def _overview(t, by_id, pro, merged=None):
     goals, other = t.get('goals') or [], t.get('other_checks') or []
     h = t.get('header') or {}
     counts = _counts(goals or other) if goals or other else t.get('counts') or _counts([])
     noun = 'requirement' if goals else 'check'
-    title = '%d of %s supported' % (counts['holds'], _plural(counts['checks'], noun, noun + 's'))
-    if t.get('no_reading') or not counts['checks']:
+    has_pro_decided = bool(merged and (merged['pro_disproven'] or merged['pro_holds']))
+    eff_disproven = merged['n_disproven'] if has_pro_decided else counts['disproven']
+    eff_holds = merged['n_holds'] if has_pro_decided else counts['holds']
+    eff_total = merged['n_total'] if has_pro_decided else counts['checks']
+    title = '%d of %s supported' % (eff_holds, _plural(eff_total, noun, noun + 's'))
+    if t.get('no_reading') or not eff_total:
         title = 'No result available'
-    elif counts['disproven']:
-        title = '%s contradicted by the code' % _plural(counts['disproven'], noun, noun + 's')
+    elif eff_disproven:
+        title = '%s contradicted by the code' % _plural(eff_disproven, noun, noun + 's')
     scope = 'Authentication' if h.get('profile') == 'python-auth-declared-model' else 'Code check'
     context = [scope, h.get('repository'), (h.get('commit') or '')[:7]]
     out = ['<p class="context"><strong>Assure</strong> &middot; %s</p>'
            % ' &middot; '.join(_e(v) for v in context if v), '<h1>%s</h1>' % _e(title)]
+    if has_pro_decided:
+        hold_word = '1 holds' if eff_holds == 1 else '%d hold' % eff_holds
+        parts = []
+        if eff_disproven:
+            parts.append('%d disproven' % eff_disproven)
+        detail = []
+        if merged['n_core_holds']:
+            detail.append('%d direct' % merged['n_core_holds'])
+        if merged['n_core_assumed']:
+            detail.append('%d assumed' % merged['n_core_assumed'])
+        if merged['n_pro_holds']:
+            detail.append('%d Pro premised under A7/A8' % merged['n_pro_holds'])
+        parts.append('%s (%s)' % (hold_word, ', '.join(detail)) if detail else hold_word)
+        parts.append('%d not established' % merged['n_unresolved'])
+        out.append('<p class="sum">%s</p>' % ' &middot; '.join(parts))
     if t.get('no_reading'):
         out.append('<p class="callout">%s</p>' % _e(t['no_reading']))
     if h.get('machines_refused'):
         out.append('<p class="callout">Assure could not read part of this change. See what Assure read below.</p>')
-    if counts['disproven']:
+    if eff_disproven:
         out.append('<p class="callout">Review the evidence below before merging.</p>')
     if goals and any(c['state'] == 'disproven' for c in other):
         out.append('<p class="callout">A built-in check found a counterexample. Review it below.</p>')
@@ -1215,9 +1451,18 @@ def _overview(t, by_id, pro):
         grades = [k for k in ASSUMED_HOLDS if counts.get(k)]
         out.append('<p class="lede">%s only under named assumptions. %s</p>'
                    % (_plural(conditional, 'result holds', 'results hold'), _pill('not_established', grades)))
-    pending = counts['not_established']
+    pending = merged['n_unresolved'] if has_pro_decided else counts['not_established']
     if pending:
-        unmatched = sum(c['evidence'].get('reason_class') == 'line_not_matched' for c in by_id.values())
+        if has_pro_decided:
+            matched_ids = merged['matched_unresolved_ids']
+            unmatched = sum(
+                1 for g in goals
+                if g.get('state') == 'not_established' and id(g) not in matched_ids
+                and any(by_id.get(cid, {}).get('evidence', {}).get('reason_class') == 'line_not_matched'
+                        for cid in (g.get('checks') or ()))
+            )
+        else:
+            unmatched = sum(c['evidence'].get('reason_class') == 'line_not_matched' for c in by_id.values())
         if goals and pending == unmatched and all(g.get('checks') == [g['id']] for g in goals):
             out.append('<p class="lede">Assure found no matching check for %s. Review %s separately.</p>'
                        % (_plural(pending, 'requirement', 'requirements'), 'it' if pending == 1 else 'them'))
@@ -1248,25 +1493,42 @@ def render_html(tree, *, pro=None):
     t = tree if isinstance(tree, dict) else {}
     h, counts = t.get('header') or {}, t.get('counts') or {s: 0 for s in STATES + ('checks',)}
     by_id = {c['id']: c for c in t.get('checks') or ()}
+    goals = t.get('goals') or []
+    merged = _merge_pro_view(goals, pro)
     out = ['<!doctype html>', '<html lang="en">', '<head>', '<meta charset="utf-8">',
            '<meta name="viewport" content="width=device-width, initial-scale=1">',
            '<meta name="color-scheme" content="light dark">',
            '<title>Assure proof tree</title>', '<style>%s</style>' % CSS, '</head>', '<body>', '<main>',
-           '<header>', *_overview(t, by_id, pro),
+           '<header>', *_overview(t, by_id, pro, merged=merged),
            '<p class="tools"><a id="expand-all" href="#expand-all">Expand all</a>'
            '<a id="collapse" href="#collapse">Collapse</a></p></header>']
-    goals = t.get('goals') or []
     out += ['<section aria-labelledby="s-goals">', '<h2 id="s-goals">%s</h2>'
             % ('Your requirements' if goals else 'Results')]
+    matched_ids = merged['matched_unresolved_ids'] if merged else set()
+    pro_disproven = merged['pro_disproven'] if merged else []
+    pro_holds = merged['pro_holds'] if merged else []
     groups = [('disproven', 'Contradicted by the code'), ('holds', 'Supported'),
+              ('pro_holds', 'Supported under named premises (Pro · A7/A8)'),
               ('assumed', 'Depends on named assumptions'), ('not_established', 'Unresolved')]
     for state, label in groups:
-        group = [g for g in goals if ('assumed' if g.get('assumed_grades') else g['state']) == state]
-        if not group:
+        if state == 'pro_holds':
+            if not pro_holds:
+                continue
+            opened = ' open' if len(pro_holds) <= 5 else ''
+            out += ['<details class="group"%s><summary>%s &middot; %d</summary>' % (opened, label, len(pro_holds)),
+                    '<ul class="tree">%s</ul>' % ''.join(_pro_row_html(item) for item in pro_holds), '</details>']
             continue
-        opened = ' open' if state == 'disproven' or (state == 'holds' and len(group) <= 5) else ''
-        out += ['<details class="group"%s><summary>%s &middot; %d</summary>' % (opened, label, len(group)),
-                '<ul class="tree">%s</ul>' % ''.join(_goal_html(g, by_id) for g in group), '</details>']
+        group = [g for g in goals
+                 if ('assumed' if g.get('assumed_grades') else g['state']) == state
+                 and not (state == 'not_established' and id(g) in matched_ids)]
+        extra_html = [_pro_row_html(item) for item in pro_disproven] if state == 'disproven' else []
+        total_in_group = len(group) + len(extra_html)
+        if not total_in_group:
+            continue
+        opened = ' open' if state == 'disproven' or (state == 'holds' and total_in_group <= 5) else ''
+        out += ['<details class="group"%s><summary>%s &middot; %d</summary>' % (opened, label, total_in_group),
+                '<ul class="tree">%s</ul>' % (''.join(_goal_html(g, by_id) for g in group) + ''.join(extra_html)),
+                '</details>']
     if t.get('note'):
         out.append('<p class="note">%s</p>' % _e(t['note']))
     out.append('</section>')

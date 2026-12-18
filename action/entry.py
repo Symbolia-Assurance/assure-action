@@ -1096,7 +1096,7 @@ def _merge_core_and_shadow(core_disproven, core_holds, core_unresolved, shadow, 
                 witness += ' · **Direct check supported this requirement**'
             disproven_items.append({
                 'rule': rule_cell,
-                'witness': witness + ' *(Pro)*',
+                'witness': witness,
                 'source': 'pro',
                 'paired_core_holds': paired_holds,
             })
@@ -1127,41 +1127,53 @@ def _merge_core_and_shadow(core_disproven, core_holds, core_unresolved, shadow, 
     return disproven_items, holds_items, unresolved_count
 
 
+_SHORT_SHA_RE = re.compile(r'`([0-9a-f]{7,40})`')
+
+
+def _rev9_cost_label(shadow):
+    """Compact Rev 9 metered/cached cost fragment for the single quiet footer line."""
+    if not isinstance(shadow, dict):
+        return ''
+    status = shadow.get('status')
+    if status == 'ok':
+        charge = _suggestion_charge(shadow)
+        if charge is None:
+            return 'cost unavailable'
+        if not charge:
+            return 'cached (`$0.00`)' if shadow.get('cached') is True else '`$0.00`'
+        if charge < 1e-10:
+            return '`<$0.0000000001`'
+        amount = f'{charge:.10f}'.rstrip('0').rstrip('.')
+        return '`$' + amount + '`'
+    if status == 'credit_exhausted':
+        return 'Pro paused · [top up](%s)' % SHADOW_BILLING_URL
+    if status == 'paused':
+        return 'Pro paused'
+    return ''
+
+
+def _short_engine_sha(engine_line):
+    if not isinstance(engine_line, str):
+        return ''
+    m = _SHORT_SHA_RE.search(engine_line)
+    return m.group(1)[:7] if m else ''
+
+
 def _render_rev8_pr_comment(disproven_items, holds_items, n_unresolved, *, tree_url=None, artifacts=None,
                             shadow=None, plan=(), extra=0, req_label=None, engine_line=None, notices=(),
                             extra_footer=()):
-    """Rev 8 Minimal Disproven-Only PR comment: Disproven pointers + exact counters + Proof Tree link."""
+    """Rev 9 Minimal PR comment: 1-line header + Disproven counterexample table + 1 quiet footer."""
     n_disproven = len(disproven_items)
-    n_theorem = sum(1 for item in holds_items if item['grade'] == 'theorem')
-    n_premised = sum(1 for item in holds_items if item['grade'] == 'premised')
     n_holds = len(holds_items)
-    n_overlap = sum(1 for item in disproven_items if item.get('paired_core_holds'))
-    n_decided = n_disproven + n_holds - n_overlap
-    n_total = n_decided + n_unresolved
     hold_phrase = '1 holds' if n_holds == 1 else '%d hold' % n_holds
 
-    disproven_stat = '**%d disproven**' % n_disproven if n_disproven else '0 disproven'
-    if n_holds:
-        if n_theorem and n_premised:
-            breakdown = ' (%d theorem, %d premised)' % (n_theorem, n_premised)
-        elif n_theorem:
-            breakdown = ' (%d theorem)' % n_theorem
-        else:
-            breakdown = ' (%d premised)' % n_premised
-        holds_stat = '**%s**%s' % (hold_phrase, breakdown)
-    else:
-        holds_stat = '0 hold'
-    unresolved_stat = '%d not established' % n_unresolved
-    decided_suffix = ' (%d of %d decided)' % (n_decided, n_total) if n_total else ''
-
-    header_parts = [disproven_stat, holds_stat, unresolved_stat + decided_suffix]
+    header_parts = []
+    if n_disproven:
+        header_parts.append('**%d disproven**' % n_disproven)
+    header_parts.append(hold_phrase)
+    header_parts.append('%d not established' % n_unresolved)
     if tree_url:
-        header_parts.append('[View full Proof Tree →](%s)' % tree_url)
-    shadow_status = shadow.get('status') if isinstance(shadow, dict) else None
-    if shadow_status == 'ok':
-        header_parts.append(_suggestion_cost(shadow))
-    elif shadow_status in ('paused', 'credit_exhausted'):
-        header_parts.append('Partial Pro results (paused)')
+        header_parts.append('[View Proof Tree →](%s)' % tree_url)
 
     out = [render.PR_COMMENT_MARKER, '**Assure:** ' + ' · '.join(header_parts), '']
     for note in notices:
@@ -1169,56 +1181,29 @@ def _render_rev8_pr_comment(disproven_items, holds_items, n_unresolved, *, tree_
             out += [note, '']
 
     if disproven_items:
-        out += ['### Disproven (%d)' % n_disproven, '']
-        if any(item.get('source') == 'pro' for item in disproven_items):
-            out += ['Pro checks test suggested interpretations separately from direct checks. '
-                    'Verify each finding against your intent before changing code.', '']
-        out += ['| Requirement | Code / Witness |', '| --- | --- |']
+        out += ['| Requirement | Counterexample |', '| --- | --- |']
         for item in disproven_items[:_PR_MAX_TABLE_ROWS]:
             out.append('| %s | %s |' % (item['rule'], item['witness']))
         if len(disproven_items) > _PR_MAX_TABLE_ROWS:
             out += ['', '*%d more disproven findings in the Proof Tree.*' % (len(disproven_items) - _PR_MAX_TABLE_ROWS)]
         out.append('')
 
-    detail_parts = []
-    if n_holds:
-        detail_parts.append('%d holding %s' % (n_holds, 'check' if n_holds == 1 else 'checks'))
-    if n_unresolved:
-        detail_parts.append('%d not-established %s' % (
-            n_unresolved, 'requirement' if n_unresolved == 1 else 'requirements'))
-    if extra > 0:
-        detail_parts.append('%d additional built-in %s' % (extra, 'check' if extra == 1 else 'checks'))
-    if detail_parts:
-        scope_text = ', '.join(detail_parts[:-1]) + ' and ' + detail_parts[-1] if len(detail_parts) > 1 else detail_parts[0]
+    if shadow is None:
+        out += ['---', '', render.PR_OPENPREMISE_FOOTER]
     else:
-        scope_text = 'all checks and named assumptions'
-    dest = '[Proof Tree](%s)' % tree_url if tree_url else 'run summary'
-    out += ['Full details for %s are in the %s.' % (scope_text, dest), '']
-
-    links = []
-    if tree_url:
-        links.append('[View full Proof Tree →](%s)' % tree_url)
-    if artifacts:
-        links.append('[Run artifacts](%s)' % artifacts)
-    if shadow_status == 'ok':
-        links.append(_suggestion_cost(shadow))
-    elif shadow_status in ('paused', 'credit_exhausted', 'failed'):
-        foot = shadow_formalisation_footer(shadow, req_label or REQUIREMENTS_FILE)
-        if foot:
-            links.append(foot)
-
-    out += ['---', '']
-    if links:
-        out += [' · '.join(links), '']
-    if engine_line:
-        out += [engine_line, '']
-    for line in plan:
-        if line:
-            out += [line, '']
+        sub_parts = []
+        if tree_url:
+            sub_parts.append('[Proof Tree](%s)' % tree_url)
+        cost_part = _rev9_cost_label(shadow)
+        if cost_part:
+            sub_parts.append(cost_part)
+        sha7 = _short_engine_sha(engine_line)
+        sub_parts.append(('[Assure](https://openpremise.com) `%s`' % sha7) if sha7 else '[Assure](https://openpremise.com)')
+        out.append('<sub>' + ' · '.join(sub_parts) + '</sub>')
     for line in extra_footer:
         if line:
-            out += [line, '']
-    out += [render.PR_OPENPREMISE_FOOTER, '']
+            out.append(line)
+    out.append('')
     return '\n'.join(out)
 
 
@@ -1599,9 +1584,7 @@ def _review_comment(verdict, tree, bases, shadow, artifacts, plan=(), *, req_lab
             if isinstance(w, str) and w.strip():
                 notices.append(w.strip())
         if shadow.get('status') in ('paused', 'credit_exhausted'):
-            foot = shadow_formalisation_footer(shadow, req_label or REQUIREMENTS_FILE)
-            if foot:
-                notices.append(foot)
+            pass
         vac = render.vacuous_footer(verdict)
         if vac:
             extra_footer.append(vac)
