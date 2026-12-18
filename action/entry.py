@@ -884,7 +884,7 @@ def shadow_formalisation_footer(shadow_state, requirements_file='requirements.md
 _PR_UNCHECKED_COLLAPSE_THRESHOLD = 6
 _PR_MAX_TABLE_ROWS = 30
 _RULE_ID_PREFIX = re.compile(r'^([A-Za-z][A-Za-z0-9_.-]{0,24})(?:\s*\[[^\]\n]{1,40}\])?\s*:\s*(.*)$')
-_SNAKE_CODE = re.compile(r'[a-z][a-z0-9_]{1,80}')
+_CODE_LOC_PREFIX = re.compile(r'^([A-Za-z0-9_./-]{1,120}\.[A-Za-z0-9_]{1,12}(?::[0-9]{1,7})?)(?:\s*[:—-]\s*|\s+)(.+)$')
 
 
 def _split_rule_id_and_text(sentence, fallback_id=None):
@@ -899,15 +899,33 @@ def _split_rule_id_and_text(sentence, fallback_id=None):
     return rid, text
 
 
-def _format_rule_cell(rid, text, cap=220):
-    """Render a table rule cell as `**ID** sentence`, escaped for Markdown and HTML."""
+def _format_disproven_rule_cell(rid, text, *, req_label=None, line=None, cap=220):
+    """Render a Disproven table requirement cell with exact spec file/line pointer, escaped cleanly."""
     clean_id = render.esc(rid, 32) if rid else ''
     clean_text = render.esc(text, cap) if text else ''
+    pointer = ''
+    if type(line) is int and line > 0:
+        file_name = render.esc(req_label or REQUIREMENTS_FILE, 80)
+        pointer = ' (`%s:%d`)' % (file_name, line)
+    elif isinstance(req_label, str) and req_label.strip():
+        pointer = ' (`%s`)' % render.esc(req_label.strip(), 80)
     if clean_id and clean_text:
-        return '**%s** %s' % (clean_id, clean_text)
+        return '**%s**%s %s' % (clean_id, pointer, clean_text)
     if clean_id:
-        return '**%s**' % clean_id
-    return clean_text or 'Suggested check'
+        return '**%s**%s' % (clean_id, pointer)
+    if clean_text:
+        return ('%s %s' % (pointer.strip(), clean_text)) if pointer else clean_text
+    return ('%s Suggested check' % pointer.strip()) if pointer else 'Suggested check'
+
+
+def _format_code_pointer_and_text(raw):
+    """Highlight a leading `path/to/file.py:line` code pointer cleanly while escaping all text."""
+    text = str(raw or '').strip()
+    m = _CODE_LOC_PREFIX.match(text)
+    if m:
+        loc, detail = m.group(1), m.group(2).strip()
+        return '`%s` — %s' % (render.esc(loc, 100), render.esc(detail, 220))
+    return render.esc(text, 260)
 
 
 def _format_witness_value(value):
@@ -923,93 +941,65 @@ def _format_witness_value(value):
         for key in ('summary', 'message', 'detail', 'reason', 'snippet', 'evidence', 'explanation'):
             part = value.get(key)
             if isinstance(part, str) and part.strip():
-                return ('%s — %s' % (loc, part.strip())) if loc else part.strip()
+                return ('%s: %s' % (loc, part.strip())) if loc else part.strip()
         if loc:
             return loc
     return ''
 
 
 def _shadow_disproven_witness(row):
-    """Return an escaped concrete witness or reason for a Pro DISPROVEN row."""
+    """Return an escaped concrete code pointer and witness for a Pro DISPROVEN row."""
+    explicit_loc = ''
+    path = row.get('path') or row.get('file') or row.get('location')
+    line = row.get('code_line') if type(row.get('code_line')) is int else row.get('line')
+    if isinstance(path, str) and path.strip():
+        explicit_loc = '%s:%d' % (path.strip(), line) if type(line) is int and line > 0 else path.strip()
+
+    body = ''
     for key in ('witness', 'counterexample', 'finding', 'reading'):
         found = _format_witness_value(row.get(key))
         if found:
-            return render.esc(found, 260)
-    sub_witness = ''
-    for sub in row.get('sub_claims') or ():
-        if isinstance(sub, dict) and sub.get('status') == 'DISPROVEN':
-            for key in ('witness', 'counterexample', 'reason', 'evidence', 'canonical_claim'):
-                found = _format_witness_value(sub.get(key))
-                if found:
-                    sub_witness = found
+            body = found
+            break
+    if not body:
+        sub_witness = ''
+        for sub in row.get('sub_claims') or ():
+            if isinstance(sub, dict) and sub.get('status') == 'DISPROVEN':
+                for key in ('witness', 'counterexample', 'reason', 'evidence', 'canonical_claim'):
+                    found = _format_witness_value(sub.get(key))
+                    if found:
+                        sub_witness = found
+                        break
+                if sub_witness:
                     break
-            if sub_witness:
-                break
-    reason = _format_witness_value(row.get('reason'))
-    if reason:
-        return render.esc(reason, 260)
-    if sub_witness:
-        return render.esc(sub_witness, 260)
-    read_as = row.get('read_as')
-    if isinstance(read_as, list):
-        for item in read_as:
-            if isinstance(item, str) and item.strip():
-                return render.esc(item.strip(), 260)
-    claim = _format_witness_value(row.get('canonical_claim'))
-    if claim:
-        return render.esc(claim, 260)
-    return 'Contradicted by checked code (see proof tree)'
+        reason = _format_witness_value(row.get('reason'))
+        body = reason or sub_witness
+    if not body:
+        read_as = row.get('read_as')
+        if isinstance(read_as, list):
+            for item in read_as:
+                if isinstance(item, str) and item.strip():
+                    body = item.strip()
+                    break
+    if not body:
+        body = _format_witness_value(row.get('canonical_claim'))
+    if explicit_loc and body and not body.startswith(explicit_loc):
+        return '`%s` — %s' % (render.esc(explicit_loc, 100), render.esc(body, 220))
+    if explicit_loc and not body:
+        return '`%s` — Contradicted by checked code (see Proof Tree)' % render.esc(explicit_loc, 100)
+    if body:
+        return _format_code_pointer_and_text(body)
+    return 'Contradicted by checked code (see Proof Tree)'
 
 
 def _shadow_grade(row):
-    """Classify a Pro row strictly fail-closed: only oracle-verified HOLDS* rows hold."""
+    """Classify a Pro row strictly fail-closed: only oracle-verified HOLDS* rows hold, always premised (A7)."""
     if row.get('status') == 'DISPROVEN':
         return 'disproven'
-    if row.get('oracle_verified') is True:
-        st = row.get('status')
-        if st == 'HOLDS':
-            premises = row.get('premises') or row.get('named_premises')
-            if (row.get('grade') == 'premised' or bool(premises)
-                    or row.get('premise_grade') in ('shadow_named_premises', 'kernel_named_premises',
-                                                    'source_under_named_premises')):
-                return 'premised'
-            return 'theorem'
-        if st in ('HOLDS under named premises', 'HOLDS (proved under named premises)'):
-            return 'premised'
+    if row.get('oracle_verified') is True and row.get('status') in (
+            'HOLDS', 'HOLDS under named premises', 'HOLDS (proved under named premises)'):
+        return 'premised'
     return 'unresolved'
-
-
-def _shadow_holds_notes(row, is_premised):
-    """Concise Basis / Notes cell for an oracle-verified Pro holding row."""
-    if is_premised:
-        raw_premises = row.get('premises') or row.get('named_premises') or ()
-        premises = [p for p in raw_premises if isinstance(p, str) and p.strip()]
-        if premises:
-            n = len(premises)
-            return 'Pro verified · %d named %s (see proof tree)' % (n, 'premise' if n == 1 else 'premises')
-        scope = row.get('evidence_scope')
-        if not (isinstance(scope, str) and scope.strip()):
-            read_as = row.get('read_as')
-            scope = next((x for x in read_as if isinstance(x, str) and x.strip()), '') if isinstance(read_as, list) else ''
-        if isinstance(scope, str) and scope.strip():
-            return 'Pro verified · %s' % render.esc(scope.strip(), 140)
-        return 'Pro verified · named assumptions (see proof tree)'
-    for key in ('evidence_scope', 'reading'):
-        val = row.get(key)
-        if isinstance(val, str) and val.strip():
-            return 'Pro verified · %s' % render.esc(val.strip(), 140)
-    return 'Pro oracle-verified'
-
-
-def _shadow_unresolved_reason(row):
-    """Short human-readable escaped reason for an unresolved Pro row, or empty string."""
-    reason = row.get('reason')
-    if isinstance(reason, str) and reason.strip():
-        clean = reason.strip()
-        if _SNAKE_CODE.fullmatch(clean):
-            clean = render.label(clean)
-        return render.esc(clean, 120)
-    return ''
 
 
 def _goal_matches_shadow(goal, row):
@@ -1039,76 +1029,32 @@ def _goal_matches_shadow(goal, row):
     return False
 
 
-def _core_row_grade_and_notes(goal, rows_by_key, assumed_grades):
+def _core_row_grade(goal, rows_by_key, assumed_grades):
     """Classify a core holding goal as `theorem` or `premised` without inflating judgement or assumed checks."""
     if assumed_grades:
-        labels = ', '.join(render.label(g) for g in assumed_grades)
-        return 'premised', 'Direct check · %s' % render.esc(labels, 160)
+        return 'premised'
     matches = goal.get('matched_obligations') or ()
-    matched_rows = []
-    ob_ids = []
     for m in matches:
         if not isinstance(m, dict):
             continue
         oid, mach = m.get('id'), m.get('machine')
-        if isinstance(oid, str) and oid:
-            ob_ids.append(oid)
-        found = rows_by_key.get((oid, mach)) or rows_by_key.get((oid, None))
-        if found is not None:
-            matched_rows.append(found)
-    is_premised = False
-    for r in matched_rows:
+        r = rows_by_key.get((oid, mach)) or rows_by_key.get((oid, None))
+        if r is None:
+            continue
         basis = r.get('basis')
         unproved = r.get('unproved')
         premises = r.get('premises')
         if basis == 'judgement':
-            is_premised = True
-            break
+            return 'premised'
         if isinstance(unproved, list) and unproved:
-            is_premised = True
-            break
+            return 'premised'
         if isinstance(premises, list) and premises:
             if any(isinstance(p, dict) and p.get('status') == 'premised' for p in premises) or basis != 'theorem':
-                is_premised = True
-                break
-    if is_premised:
-        return 'premised', 'Direct check · stated assumptions (see proof tree)'
-    if len(ob_ids) == 1:
-        return 'theorem', 'Direct check (`%s`)' % render.esc(ob_ids[0], 48)
-    return 'theorem', 'Direct check'
+                return 'premised'
+    return 'theorem'
 
 
-def _collapsed_not_established_block(items, *, extra=0):
-    """Render ALL not-established rows inside ONE single closed `<details>` block."""
-    if not items and not extra:
-        return []
-    n = len(items)
-    if n:
-        summary = '%d %s not established (expand)' % (n, 'requirement' if n == 1 else 'requirements')
-    else:
-        summary = '%d built-in %s not established (expand)' % (extra, 'check' if extra == 1 else 'checks')
-    lines = []
-    left = _PR_REQUIREMENT_BYTES
-    for ident, sentence, reason in items[:render.PR_MAX_PROMISES]:
-        rule = _format_rule_cell(ident, sentence, cap=240)
-        suffix = (' — ' + reason) if reason else ''
-        line = '- ' + rule + suffix
-        left -= len(line.encode()) + 1
-        if left < 0:
-            break
-        lines.append(line)
-    omitted = len(items) - len(lines)
-    if omitted > 0:
-        lines.append('- %d more not established (see proof tree).' % omitted)
-    if extra > 0:
-        if lines:
-            lines.append('')
-        lines.append('%d additional built-in %s unresolved (see proof tree).' % (
-            extra, 'check is' if extra == 1 else 'checks are'))
-    return ['<details><summary>%s</summary>' % summary, '', *lines, '', '</details>', '']
-
-
-def _merge_core_and_shadow(core_disproven, core_holds, core_unresolved, shadow):
+def _merge_core_and_shadow(core_disproven, core_holds, core_unresolved, shadow, *, req_label=None):
     """Merge core verdict rows and Pro shadow rows with exact deduplication and fail-closed grading."""
     disproven_items = list(core_disproven)
     holds_items = list(core_holds)
@@ -1120,13 +1066,12 @@ def _merge_core_and_shadow(core_disproven, core_holds, core_unresolved, shadow):
             shadow_rows = [r for r in raw if isinstance(r, dict)]
 
     matched_unresolved_idx = set()
-    unresolved_reasons = {}
-    extra_unresolved = []
+    extra_unresolved_count = 0
 
     for row in shadow_rows:
         grade = _shadow_grade(row)
         rid, text = _split_rule_id_and_text(row.get('sentence') or '', row.get('id'))
-        rule_cell = _format_rule_cell(rid, text or 'Suggested check')
+        req_line = row.get('requirement_line') if type(row.get('requirement_line')) is int else None
 
         # Strict conflict check against core direct holds (exact line + text per `_same_requirement`).
         paired_holds = any(_same_requirement(h['goal'], row) for h in core_holds if h.get('goal') is not None)
@@ -1140,8 +1085,12 @@ def _merge_core_and_shadow(core_disproven, core_holds, core_unresolved, shadow):
                     matched_unresolved_idx.add(idx)
                     if not rid and ug.get('id'):
                         rid = ug['id']
-                        rule_cell = _format_rule_cell(rid, text or ug.get('sentence') or '')
+                    if req_line is None and type(ug['goal'].get('line')) is int:
+                        req_line = ug['goal']['line']
+                    if not text and ug.get('sentence'):
+                        text = ug['sentence']
                     break
+            rule_cell = _format_disproven_rule_cell(rid, text, req_label=req_label, line=req_line)
             witness = _shadow_disproven_witness(row)
             if paired_holds:
                 witness += ' · **Direct check supported this requirement**'
@@ -1153,7 +1102,7 @@ def _merge_core_and_shadow(core_disproven, core_holds, core_unresolved, shadow):
             })
             continue
 
-        if grade in ('theorem', 'premised'):
+        if grade == 'premised':
             if any(h.get('goal') is not None and _goal_matches_shadow(h['goal'], row) for h in core_holds):
                 continue
             if any(d.get('goal') is not None and _goal_matches_shadow(d['goal'], row) for d in core_disproven):
@@ -1161,83 +1110,37 @@ def _merge_core_and_shadow(core_disproven, core_holds, core_unresolved, shadow):
             for idx, ug in enumerate(unresolved_goals):
                 if idx not in matched_unresolved_idx and ug.get('goal') is not None and _goal_matches_shadow(ug['goal'], row):
                     matched_unresolved_idx.add(idx)
-                    if not rid and ug.get('id'):
-                        rid = ug['id']
-                        rule_cell = _format_rule_cell(rid, text or ug.get('sentence') or '')
                     break
-            holds_items.append({
-                'rule': rule_cell,
-                'grade': grade,
-                'notes': _shadow_holds_notes(row, grade == 'premised'),
-                'source': 'pro',
-                'goal': None,
-            })
+            holds_items.append({'grade': 'premised', 'source': 'pro', 'goal': None})
             continue
 
-        # Unresolved Pro row: never duplicate a requirement already decided or already listed by core.
+        # Unresolved Pro row: never double-count a requirement already decided or already listed by core.
         if any(h.get('goal') is not None and _goal_matches_shadow(h['goal'], row) for h in core_holds):
             continue
         if any(d.get('goal') is not None and _goal_matches_shadow(d['goal'], row) for d in core_disproven):
             continue
-        matched_u = None
-        for idx, ug in enumerate(unresolved_goals):
-            if ug.get('goal') is not None and _goal_matches_shadow(ug['goal'], row):
-                matched_u = idx
-                break
-        if matched_u is not None:
-            reason = _shadow_unresolved_reason(row)
-            if reason and matched_u not in unresolved_reasons:
-                unresolved_reasons[matched_u] = reason
+        if any(ug.get('goal') is not None and _goal_matches_shadow(ug['goal'], row) for ug in unresolved_goals):
             continue
-        extra_unresolved.append((rid, text or 'Suggested interpretation not established', _shadow_unresolved_reason(row)))
+        extra_unresolved_count += 1
 
-    unresolved_items = []
-    for idx, ug in enumerate(unresolved_goals):
-        if idx in matched_unresolved_idx:
-            continue
-        reason = unresolved_reasons.get(idx) or ug.get('reason') or ''
-        unresolved_items.append((ug.get('id') or '', ug.get('sentence') or '', reason))
-    unresolved_items.extend(extra_unresolved)
-    return disproven_items, holds_items, unresolved_items
+    unresolved_count = (len(unresolved_goals) - len(matched_unresolved_idx)) + extra_unresolved_count
+    return disproven_items, holds_items, unresolved_count
 
 
-def _render_unified_pr_comment(disproven_items, holds_items, unresolved_items, *, tree_url=None, artifacts=None,
-                               shadow=None, plan=(), extra=0, req_label=None, engine_line=None, notices=(),
-                               extra_footer=()):
-    """Render the unified GitHub PR comment: honest 1-line summary, Disproven first, Holds second, collapsed unresolved."""
+def _render_rev8_pr_comment(disproven_items, holds_items, n_unresolved, *, tree_url=None, artifacts=None,
+                            shadow=None, plan=(), extra=0, req_label=None, engine_line=None, notices=(),
+                            extra_footer=()):
+    """Rev 8 Minimal Disproven-Only PR comment: Disproven pointers + exact counters + Proof Tree link."""
     n_disproven = len(disproven_items)
     n_theorem = sum(1 for item in holds_items if item['grade'] == 'theorem')
     n_premised = sum(1 for item in holds_items if item['grade'] == 'premised')
     n_holds = len(holds_items)
     n_overlap = sum(1 for item in disproven_items if item.get('paired_core_holds'))
     n_decided = n_disproven + n_holds - n_overlap
-    n_unresolved = len(unresolved_items)
     n_total = n_decided + n_unresolved
     hold_phrase = '1 holds' if n_holds == 1 else '%d hold' % n_holds
 
-    if n_disproven:
-        head_parts = ['%d disproven' % n_disproven]
-        if n_holds:
-            head_parts.append(hold_phrase)
-        if n_unresolved:
-            head_parts.append('%d not established' % n_unresolved)
-        headline = '## Assure · ' + ' · '.join(head_parts)
-    elif n_holds and n_unresolved:
-        headline = '## Assure · %s · %d not established' % (hold_phrase, n_unresolved)
-    elif n_holds:
-        headline = '## Assure · %s' % (
-            '1 requirement holds' if n_holds == 1 else 'All %d requirements hold' % n_holds)
-    else:
-        headline = '## Assure · 0 of %d %s decided' % (
-            n_total, 'requirement' if n_total == 1 else 'requirements')
-
-    decided_lead = '**%d of %d %s decided**' % (
-        n_decided, n_total, 'requirement' if n_total == 1 else 'requirements')
-    if req_label:
-        decided_lead += ' (`%s`)' % render.esc(req_label, 120)
-    summary_parts = [decided_lead]
-    if n_disproven:
-        summary_parts.append('**%d disproven**' % n_disproven)
+    disproven_stat = '**%d disproven**' % n_disproven if n_disproven else '0 disproven'
     if n_holds:
         if n_theorem and n_premised:
             breakdown = ' (%d theorem, %d premised)' % (n_theorem, n_premised)
@@ -1245,18 +1148,22 @@ def _render_unified_pr_comment(disproven_items, holds_items, unresolved_items, *
             breakdown = ' (%d theorem)' % n_theorem
         else:
             breakdown = ' (%d premised)' % n_premised
-        summary_parts.append('**%s**%s' % (hold_phrase, breakdown))
-    if n_unresolved:
-        summary_parts.append('%d not established' % n_unresolved)
+        holds_stat = '**%s**%s' % (hold_phrase, breakdown)
+    else:
+        holds_stat = '0 hold'
+    unresolved_stat = '%d not established' % n_unresolved
+    decided_suffix = ' (%d of %d decided)' % (n_decided, n_total) if n_total else ''
+
+    header_parts = [disproven_stat, holds_stat, unresolved_stat + decided_suffix]
     if tree_url:
-        summary_parts.append('[Proof tree →](%s)' % tree_url)
+        header_parts.append('[View full Proof Tree →](%s)' % tree_url)
     shadow_status = shadow.get('status') if isinstance(shadow, dict) else None
     if shadow_status == 'ok':
-        summary_parts.append(_suggestion_cost(shadow))
+        header_parts.append(_suggestion_cost(shadow))
     elif shadow_status in ('paused', 'credit_exhausted'):
-        summary_parts.append('Partial Pro results (paused)')
+        header_parts.append('Partial Pro results (paused)')
 
-    out = [render.PR_COMMENT_MARKER, headline, '', ' · '.join(summary_parts), '']
+    out = [render.PR_COMMENT_MARKER, '**Assure:** ' + ' · '.join(header_parts), '']
     for note in notices:
         if note:
             out += [note, '']
@@ -1266,29 +1173,31 @@ def _render_unified_pr_comment(disproven_items, holds_items, unresolved_items, *
         if any(item.get('source') == 'pro' for item in disproven_items):
             out += ['Pro checks test suggested interpretations separately from direct checks. '
                     'Verify each finding against your intent before changing code.', '']
-        out += ['| Rule | Finding / Witness |', '| --- | --- |']
+        out += ['| Requirement | Code / Witness |', '| --- | --- |']
         for item in disproven_items[:_PR_MAX_TABLE_ROWS]:
             out.append('| %s | %s |' % (item['rule'], item['witness']))
         if len(disproven_items) > _PR_MAX_TABLE_ROWS:
-            out += ['', '*%d more disproven findings in the proof tree.*' % (len(disproven_items) - _PR_MAX_TABLE_ROWS)]
+            out += ['', '*%d more disproven findings in the Proof Tree.*' % (len(disproven_items) - _PR_MAX_TABLE_ROWS)]
         out.append('')
 
-    if holds_items:
-        ordered_holds = ([item for item in holds_items if item['grade'] == 'theorem']
-                         + [item for item in holds_items if item['grade'] == 'premised'])
-        out += ['### Holds (%d)' % n_holds, '', '| Rule | Verification | Basis / Notes |', '| --- | --- | --- |']
-        for item in ordered_holds[:_PR_MAX_TABLE_ROWS]:
-            grade_label = 'Theorem' if item['grade'] == 'theorem' else 'Premised (named assumptions)'
-            out.append('| %s | %s | %s |' % (item['rule'], grade_label, item['notes']))
-        if len(ordered_holds) > _PR_MAX_TABLE_ROWS:
-            out += ['', '*%d more holding requirements in the proof tree.*' % (len(ordered_holds) - _PR_MAX_TABLE_ROWS)]
-        out.append('')
-
-    out += _collapsed_not_established_block(unresolved_items, extra=extra)
+    detail_parts = []
+    if n_holds:
+        detail_parts.append('%d holding %s' % (n_holds, 'check' if n_holds == 1 else 'checks'))
+    if n_unresolved:
+        detail_parts.append('%d not-established %s' % (
+            n_unresolved, 'requirement' if n_unresolved == 1 else 'requirements'))
+    if extra > 0:
+        detail_parts.append('%d additional built-in %s' % (extra, 'check' if extra == 1 else 'checks'))
+    if detail_parts:
+        scope_text = ', '.join(detail_parts[:-1]) + ' and ' + detail_parts[-1] if len(detail_parts) > 1 else detail_parts[0]
+    else:
+        scope_text = 'all checks and named assumptions'
+    dest = '[Proof Tree](%s)' % tree_url if tree_url else 'run summary'
+    out += ['Full details for %s are in the %s.' % (scope_text, dest), '']
 
     links = []
     if tree_url:
-        links.append('[Proof tree](%s)' % tree_url)
+        links.append('[View full Proof Tree →](%s)' % tree_url)
     if artifacts:
         links.append('[Run artifacts](%s)' % artifacts)
     if shadow_status == 'ok':
@@ -1314,7 +1223,7 @@ def _render_unified_pr_comment(disproven_items, holds_items, unresolved_items, *
 
 
 def _collapse_unchecked_wall(body, threshold=_PR_UNCHECKED_COLLAPSE_THRESHOLD):
-    """Collapse large uncollapsed `### Not checked yet` / `### Not decided` walls into one closed `<details>` block."""
+    """Replace large uncollapsed `### Not checked yet` / `### Not decided` walls with a single counter line."""
     pattern = re.compile(r'(?m)^### (?:Not checked yet|Not decided)\n\n((?:- [^\n]+\n(?:  [^\n]+\n)*)+)\n?')
     matches = list(pattern.finditer(body))
     if not matches:
@@ -1327,18 +1236,8 @@ def _collapse_unchecked_wall(body, threshold=_PR_UNCHECKED_COLLAPSE_THRESHOLD):
     if len(bullet_lines) < threshold:
         return body
     n = len(bullet_lines)
-    summary = '%d %s not established (expand)' % (n, 'requirement' if n == 1 else 'requirements')
-    clipped = []
-    left = _PR_REQUIREMENT_BYTES
-    for line in bullet_lines:
-        left -= len(line.encode()) + 1
-        if left < 0:
-            break
-        clipped.append(line)
-    omitted = len(bullet_lines) - len(clipped)
-    if omitted > 0:
-        clipped.append('- %d more not established (see proof tree).' % omitted)
-    replacement = '<details><summary>%s</summary>\n\n%s\n\n</details>\n\n' % (summary, '\n'.join(clipped))
+    noun = 'requirement' if n == 1 else 'requirements'
+    replacement = '**%d %s not established** — full details are in the job summary and proof tree.\n\n' % (n, noun)
     out_parts = []
     pos = 0
     for idx, m in enumerate(matches):
@@ -1575,7 +1474,7 @@ def _same_requirement(goal, suggestion):
 
 
 def _review_comment(verdict, tree, bases, shadow, artifacts, plan=(), *, req_label=None, allow_shadow_fallback=False):
-    """Summarize clear results and located gaps. Preserve the full diagnostic for other cases."""
+    """Render Rev 8 minimal Disproven-only PR comments with exact counters and Proof Tree links."""
     if not isinstance(verdict, dict) or verdict.get('outcome') not in ('verdict', 'no_verdict'):
         return None
     goals = verdict.get('requirements') or []
@@ -1656,64 +1555,40 @@ def _review_comment(verdict, tree, bases, shadow, artifacts, plan=(), *, req_lab
         for item in reading.get('broken') or ():
             gid = item.get('requirement')
             g = goals_by_id.get(gid)
-            rule = _format_rule_cell(
+            g_line = g.get('line') if isinstance(g, dict) and type(g.get('line')) is int else None
+            rule = _format_disproven_rule_cell(
                 gid or item.get('label') or '',
                 (g.get('sentence') if g else item.get('name')) or item.get('text') or '',
+                req_label=req_label, line=g_line,
             )
             parts = []
+            if item.get('where'):
+                parts.append('`%s`' % render.esc(item['where'], 100))
             if item.get('what'):
                 parts.append(render.esc(item['what'], 180))
-            if item.get('where'):
-                parts.append('at `%s`' % render.esc(item['where'], 80))
             if item.get('fix'):
                 parts.append('Fix: %s' % render.esc(item['fix'], 140))
-            witness = ' · '.join(parts) if parts else 'Disproven by direct check (see proof tree)'
+            witness = ' — '.join(parts[:2]) + (' · ' + parts[2] if len(parts) > 2 else '') if len(parts) >= 2 else (
+                parts[0] if parts else 'Disproven by direct check (see Proof Tree)')
             core_disproven.append({'rule': rule, 'witness': witness, 'source': 'core', 'goal': g})
 
     core_holds = []
     for g in held:
         matches = g.get('matched_obligations') or ()
-        key = matches[0].get('id') if len(matches) == 1 and isinstance(matches[0], dict) else None
-        display = proof_tree.check_name(key, g.get('sentence'))
-        grade, notes = _core_row_grade_and_notes(g, rows_by_key, ())
+        grade = _core_row_grade(g, rows_by_key, ())
         if judgement and not matches:
-            grade, notes = 'premised', 'Direct check · stated assumptions (see proof tree)'
-        core_holds.append({
-            'rule': _format_rule_cell(g.get('id') or '', display or ''),
-            'grade': grade,
-            'notes': notes,
-            'source': 'core',
-            'goal': g,
-        })
+            grade = 'premised'
+        core_holds.append({'grade': grade, 'source': 'core', 'goal': g})
     for g in assumed_goals:
-        grades = render.assumed_grades(g)
-        matches = g.get('matched_obligations') or ()
-        key = matches[0].get('id') if len(matches) == 1 and isinstance(matches[0], dict) else None
-        display = proof_tree.check_name(key, g.get('sentence'))
-        grade, notes = _core_row_grade_and_notes(g, rows_by_key, grades)
-        core_holds.append({
-            'rule': _format_rule_cell(g.get('id') or '', display or ''),
-            'grade': grade,
-            'notes': notes,
-            'source': 'core',
-            'goal': g,
-        })
+        core_holds.append({'grade': 'premised', 'source': 'core', 'goal': g})
 
-    core_unresolved = []
-    for g in pending:
-        reason = ''
-        rc = g.get('reason_class')
-        if isinstance(rc, str) and rc.strip() and rc != 'line_not_matched':
-            reason = render.esc(render.label(rc), 120)
-        core_unresolved.append({
-            'id': g.get('id') or '',
-            'sentence': g.get('sentence') or '',
-            'reason': reason,
-            'goal': g,
-        })
+    core_unresolved = [
+        {'id': g.get('id') or '', 'sentence': g.get('sentence') or '', 'goal': g}
+        for g in pending
+    ]
 
-    disproven_items, holds_items, unresolved_items = _merge_core_and_shadow(
-        core_disproven, core_holds, core_unresolved, shadow)
+    disproven_items, holds_items, unresolved_count = _merge_core_and_shadow(
+        core_disproven, core_holds, core_unresolved, shadow, req_label=req_label)
     notices = []
     extra_footer = []
     if allow_shadow_fallback:
@@ -1730,8 +1605,8 @@ def _review_comment(verdict, tree, bases, shadow, artifacts, plan=(), *, req_lab
         vac = render.vacuous_footer(verdict)
         if vac:
             extra_footer.append(vac)
-    return _render_unified_pr_comment(
-        disproven_items, holds_items, unresolved_items,
+    return _render_rev8_pr_comment(
+        disproven_items, holds_items, unresolved_count,
         tree_url=tree['url'] if valid_tree else None,
         artifacts=artifacts,
         shadow=shadow if (proposed or allow_shadow_fallback) else None,
