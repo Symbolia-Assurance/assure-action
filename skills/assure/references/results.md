@@ -41,7 +41,7 @@ When the Action cannot produce a verdict, it writes a failure file at the `outpu
 | `unauthenticated` | 2 | The API key is missing, unknown or revoked. |
 | `key_expired` | 2 | The API key is past its expiry date. |
 | `rate_limited` | 3 | Too many checks in a minute or a day. The Action waits the API's `Retry-After` when it is at most 60 seconds and sends the same request again, for up to 300 seconds of waits on each request. |
-| `credit_exhausted` | 3 | The account's free credit is spent. |
+| `credit_exhausted` | 3 | Account credit is exhausted. |
 | `server_busy` | 3 | The API's queue stayed full, or the first send of the check was still being checked when the Action sent it again: the Action sends the check again after each refusal, three times in all, or more while the API names a `Retry-After` of at least 1 s and those waits add up to at most 300 s (five 60 s waits); between sends it waits the API's `Retry-After` when it is at most 60 s, or a longer one within the same 300 s; the 300 s the Action waits for the check itself starts when the queue admits it. The sign-in stops after three attempts. |
 | `api_unreachable` | 3 | The runner could not reach the API: three attempts, then, on the check's send and on the poll of a sent check, retries with backoff (1, 2, 4, 8, then 15 s) while those waits stay within 300 s; the reason names the attempts and the seconds waited. |
 | `api_error` | 3 | The API answered in a way the Action does not accept, after three attempts where a retry applies; a 5xx without a failure envelope on the check's send or on the poll of a sent check is retried like `api_unreachable`, for up to 300 s of waits. |
@@ -60,7 +60,7 @@ When the Action cannot produce a verdict, it writes a failure file at the `outpu
 | `checker_cpu_limit` | 3 | The check used more than its CPU time limit. |
 | `checker_memory_limit` | 3 | The check used more than its memory limit. |
 
-**Used-up credit on a free account.** The check is refused `credit_exhausted`; buy credit at `https://openpremise.com/billing`.
+Account credit is exhausted. Buy credit at `https://openpremise.com/billing`.
 
 `tier_excludes` never ends a job. A spent starter balance returns `allowance_exhausted`. The verdict, its summary and its exit stand, and the summary says the report was withheld.
 
@@ -76,5 +76,5 @@ The last line of the summary says what left your runner:
 ## Not in this release
 
 - Live collection against real endpoints is not in this release: the Action reads response heads you captured, offline.
-- The report is on by default in `mode: api`: unset or `report: true` asks for it, and `report: false` turns it off. It is a plain-language report of the claim tree behind a verdict: what was checked, what holds, what fails and why, and what the check could not decide. `mode: local` never asks for one. Every plan served today includes the report: a Free account draws it from its starter credit (USD 5 on new Free accounts), and once spent the API refuses it with `allowance_exhausted` until you top up; `tier_excludes` is reserved for an account tier that excludes the report.
+- In `mode: api`, the Action requests a report by default. Set `report: false` to opt out. Local checks do not request reports. The API returns `allowance_exhausted` if there is insufficient credit or `tier_excludes` if the account cannot request reports.
 - On Supabase, the `postgres` role cannot grant `pg_read_all_settings` or `pg_read_all_stats`. It can grant `pg_monitor`, and the collector this Action ships refuses `pg_monitor` as broader than it needs (references/postgres.md, section 2). So this Action version cannot collect from a Supabase database.

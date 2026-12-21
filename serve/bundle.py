@@ -58,7 +58,7 @@ SERVING_DIR = 'context'
 SCOPE_FIELDS = (('scope', 'scope_missing'), ('scope_binding', 'scope_binding'), ('accepted_scope_ref', 'scope_ref'))
 # serve-019 (coordination 2136): the requirements upload fields, metadata beside the files and never a raw/ file. The
 # bounds are serve.requirements' own (a test holds them equal); this module never imports the matcher.
-# Issue #2252: `compile_requirements` (a boolean, only with `requirements`) false keeps the lines from Claude Haiku.
+# Issue #2252: `compile_requirements` (a boolean, only with `requirements`) false keeps the lines from the model.
 # Issue #2651 (layer 1 follow-up): `requirement_goals` (only with `requirements`) is the goal map of the typed rows the
 # text holds (serve.proof_tree `goal_map`): each goal's sentence, its requirements.md line and its children's ids and
 # plain sentences, each child a typed row of the text. Kept with the check for its proof tree, never matched.
@@ -432,9 +432,9 @@ def upload_fields(fields):
         if not isinstance(tag, str) or not 0 < len(tag) <= RELEASE_TAG_MAX or not tag.isprintable():
             raise bad('release_tag must be a tag name of 1 to %d printable characters' % RELEASE_TAG_MAX, 'release_tag')
         out['release_tag'] = tag
-    if 'compile_requirements' in fields:            # issue #2252: the off switch of reading lines with Claude Haiku
+    if 'compile_requirements' in fields:            # issue #2252: the off switch of reading lines with a model
         if 'requirements' not in fields:
-            raise bad('compile_requirements says whether the requirements text is read by Claude Haiku; send it only '
+            raise bad('compile_requirements says whether the requirements text is read by a model; send it only '
                       'with requirements', 'compile_requirements')
         if type(fields['compile_requirements']) is not bool:
             raise bad('compile_requirements must be true or false', 'compile_requirements')

@@ -24,11 +24,11 @@ Validate proposed updates against the original requirement. Keep unsupported cla
 
 Publish one native GitHub Check Run per commit SHA and upsert the single sticky pull request summary comment (`openpremise-assure-summary`).
 
-- On `402 credit_exhausted` (or `formalisation_paused: true`), keep deterministic check reporting intact at exit 0 and display the billing footer linking `https://openpremise.com/billing`.
-- On free accounts (`403 tier_required`), finish deterministic checks cleanly with no error.
+- If interpretation pauses, retain all existing verdicts and exit rules. Only on `402 credit_exhausted`, offer [billing](https://openpremise.com/billing) once.
+- On `403 tier_required`, explain that the request was refused and keep the completed checks.
 
 ## 4. Connect a repository
 
-For Hosted Pro, use `python3.14 -I -B assure-mcp.pyz login` if the local key is absent. Keep it private (mode `0600`). Only with permission for the target repo, run `gh secret set ASSURE_API_KEY < "$HOME/.config/openpremise/api_key"` without displaying the key.
+For approved account access, use `python3.14 -I -B assure-mcp.pyz login` if the local key is absent. Keep it private (mode `0600`). Only with permission for the target repo, run `gh secret set ASSURE_API_KEY < "$HOME/.config/openpremise/api_key"` without displaying the key.
 
 Use the Assure Action at `@v0` with `https://api.openpremise.com`. See the `assure` skill for setup and upload scope. For an authorized local check, run `python3.14 -I -B assure-mcp.pyz check --diff HEAD`.

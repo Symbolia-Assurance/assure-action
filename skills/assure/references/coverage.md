@@ -18,7 +18,7 @@ What the customer gets: more of their promises formally checked, on this reposit
 3. Write the acceptance: the fixture's reading today (`refused` or `not_established`) and the reading the change should give (`holds`, or `disproven` when the fixture itself breaks the promise).
 4. Plant a defect: change the fixture so the promise breaks. With the change in place its reading must be `disproven`.
 5. Run a check on the fixture where a profile applies (`POST /v1/checks`, or the Action in `mode: api`), and confirm the reading today matches `acceptance.before`.
-6. Write the change: describe the shape, obligation or method in words (the kind `description`), or write a patch to Assure's own files (the kind `patch`, a unified diff under `assure/`, `serve/`, `runner/`, `action/`, `hosted/`, `docs/`, `tests/` or `tools/`).
+6. Write the change: describe the shape, obligation or method in words (the kind `description`), or write a patch to Assure's own files (the kind `patch`, a unified diff under a supported source directory).
 7. Show the customer what will be sent: the fixture, the planted defect and the change. Then ask the question below, in plain words, and submit only on a yes. On anything else, stop and keep the files on this machine.
 
 ```text

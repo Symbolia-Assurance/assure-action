@@ -1,5 +1,9 @@
 # Assure over MCP
 
+With Assure v1, run `/assure` in your coding agent. Review selected files before sending them and approve changes before installation. The commands below describe v0.3.0.
+
+Assure v1 targets 25 free keyless checks per hour per IP without an account. GitHub sign-in and Actions OIDC share $5 in free credit for 50 million uncached input tokens. Use it on every commit and while editing in your coding agent. Then prepay $0.10 per million uncached input tokens. Ring-1 cache hits cost $0.00, with no seat fees.
+
 For remote checks, connect a Streamable HTTP client to `https://mcp.openpremise.com/mcp`. Start with `list_profiles`. Send selected files with `check_code` or `check_pqc`. A named PQC pack checks matching declarations only. Use `pqc-all-boundaries` to include dependency manifests.
 
 For local checks, the stdio client reads your working tree and calls the Assure API. It reports the requirement, the supporting evidence, any open assumptions and the next step. [VERDICTS.md](VERDICTS.md) explains each result.
@@ -57,7 +61,7 @@ A reason that names `declaration.json#/<field>` is closed by declaring that fiel
 1. `claude mcp add assure -- python3 -B -m assure_mcp --repo /path/to/repository --api-url https://api.openpremise.com`
 2. The agent edits a route and drops its guard. `assure_check_diff` returns `fails` with the route, file and line.
 3. The agent restores the guard. `assure_check_diff` returns `holds` for the rule. When the server's answer to `GET /v1/profiles` carries an `Assure-Check-Authority` header (a digest of its build and your account's settings, sent to a request with a key), the same bytes sent again are answered from the local cache.
-4. `assure_explain_gap` with a row's `explain` reads its evidence and closing action. `assure_tree` with the `check_id` reads the proof tree, on every plan.
+4. `assure_explain_gap` with a row's `explain` reads its evidence and closing action. `assure_tree` with the `check_id` reads the proof tree.
 5. With the checkout restored, `assure_check_diff` reports `no_changes`.
 
 ## Install
@@ -84,13 +88,13 @@ The API defaults to `https://api.openpremise.com`. For another endpoint, set `AS
 
 On a deployment with anonymous checks enabled, the client starts keyless if no Assure key is configured. Pass `--keyless` to force that mode. The session can read its own result. To use an account, remove `--keyless` from the local registration and set `ASSURE_API_KEY` in its environment. The client also accepts the file `ASSURE_KEY_FILE` names or the default file at `~/.config/openpremise/credentials`. Use a user-owned regular file with mode 0600 holding the key or a JSON object with an `api_key` field. A missing file explicitly named by `ASSURE_KEY_FILE` stops the request.
 
-Start with GitHub Actions OIDC and keyless local checks. On the hosted service, OIDC pull request checks and openpremise.com use one shared $5.00 GitHub starter credit for the same GitHub account. Optional API access and prepaid credit are available at any time by signing in with GitHub. The setup skill includes these options in the handoff to the developer and the coding agent. Billing is at `https://openpremise.com/billing`.
+In Assure v0.3.0, the default keyless allowance is 25 checks per source IP each day (IPv6 uses a /64). GitHub sign-in and Actions OIDC share one $5 starter credit. Ordinary checks cost $0.10 per million processed input tokens. Forwarded model work, including reports, requirement translation and proof work, costs the model's token price plus 20%. Review the quote and [data handling](DATA.md) before enabling these features.
 
-Keyless MCP allows 25 checks per day per source IP address (per /64 network on IPv6). Prepared artifact profiles send locally redacted structural facts. Checkout-based and PQC checks send selected, locally screened source files and any required declarations, requirements and dependency files. Keyless access excludes hosted formalisation jobs, OpenRouter chat and account usage history. Sign in with GitHub for account API access, use the shared starter credit for eligible charges, and add prepaid credit when needed. See [Data handling](DATA.md). Billing is at `https://openpremise.com/billing`.
+Prepared profiles send locally redacted structural facts. Checkout and PQC checks send selected, screened source files and required declarations, requirements and dependencies. In v0.3.0, additional model jobs, chat and account usage history require authentication. On a limit response, wait for the indicated reset or approve the agent's suggested connection. Review an exhausted balance at `https://openpremise.com/billing`.
 
 MCP excludes `.env` and credential files, refuses recognized GitHub tokens and private keys in inputs, and never uses GitHub CLI credentials for API access.
 
-`assure_connect` starts sign-in. Where the MCP environment names a device issuer (a sign-in service on the API's own address that issues an Assure key once a person approves; Hosting settings, below), it returns the public user code, verification URL and poll interval; after the human approves, call the tool again with `advance: true` in the same process. With no device issuer named, open the account site returned in `connect_url`. For v0.2.0, sign in with GitHub at `https://openpremise.com`, create a key on your account page, and set `ASSURE_API_KEY` to that key. A credit refusal or anonymous trial cap includes `billing_url` and `next_step` for the agent to pass to the developer. The human decides whether to connect or buy credit.
+`assure_connect` starts sign-in. Where the MCP environment names a device issuer (a sign-in service on the API's own address that issues an Assure key once a person approves; Hosting settings, below), it returns the public user code, verification URL and poll interval; after the human approves, call the tool again with `advance: true` in the same process. With no device issuer named, open the account site returned in `connect_url`. To use account credit, sign in with GitHub at `https://openpremise.com`, create a key on your account page, and set `ASSURE_API_KEY` to that key. A credit refusal or anonymous trial cap includes `billing_url` and `next_step` for the agent to pass to the developer. The human decides whether to connect or buy credit.
 
 ## Tools
 
@@ -125,7 +129,7 @@ The Action's manifest and withholding logic runs before either a proposal or a c
 
 ## Hosting settings
 
-Set `ASSURE_ANONYMOUS_CHECKS=1` on the API process to admit the anonymous trial. The installation admits up to 1,000,000 checks and 5,000 proposals per day, with at most 25 of each per source address (an IPv6 /64 network counts as one address; source addresses inside verified cloud-connector CIDRs admit up to 5,000 checks per day per IP or /64, configurable via `ASSURE_KEYLESS_CLOUD_CIDRS`). Reads are limited to 120 per minute per address and 2,400 per minute per installation. Quotas survive a restart. The existing access controls apply to other routes.
+Set `ASSURE_ANONYMOUS_CHECKS=1` on the API process to enable keyless access in v0.3.0. The installation admits up to 1,000,000 checks and 5,000 proposals per day, with at most 25 of each per source address (an IPv6 /64 network counts as one address; source addresses inside verified cloud-connector CIDRs admit up to 5,000 checks per day per IP or /64, configurable via `ASSURE_KEYLESS_CLOUD_CIDRS`). Reads are limited to 120 per minute per address and 2,400 per minute per installation. Quotas survive a restart. The existing access controls apply to other routes.
 
 For an existing device issuer on the API origin, set `ASSURE_DEVICE_AUTHORIZATION_PATH`, `ASSURE_DEVICE_TOKEN_PATH` and `ASSURE_DEVICE_CLIENT_ID` in the MCP environment. The token endpoint must return an Assure account key. The MCP connection keeps that key in process. Running the CLI with `--connect` waits for device approval and saves the resulting key in the file `ASSURE_KEY_FILE` names, or else in `~/.config/openpremise/credentials`.
 

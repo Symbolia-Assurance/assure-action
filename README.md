@@ -1,6 +1,6 @@
 # Assure GitHub Action
 
-Assure checks a pull request against the requirements you give it. Read each result with its evidence and any assumptions. A check can return `HOLDS`, `DISPROVEN` or `NOT ESTABLISHED`. A green job alone does not establish every requirement.
+Assure checks a pull request against the requirements you give it. Read each result with its evidence and any assumptions. A check can return `HOLDS`, `DISPROVEN` or `NOT ESTABLISHED`. A green job alone does not establish every requirement. The pull request comment shows the counts for disproven requirements, those that hold and those still open. Start with the counterexamples and follow the Proof Tree link to review each result, source location and assumption.
 
 ## Check a pull request
 
@@ -50,7 +50,7 @@ A PQC check needs matching declarations. It exits successfully only when the res
 
 ## Use Assure in an editor
 
-Connect a remote MCP client to `https://mcp.openpremise.com/mcp`. Call `list_profiles` to see the supported inputs. For guided setup, give your agent `skills/assure/SKILL.md`.
+With Assure v1, run `/assure` in your coding agent. Review selected files before sending them and approve changes before installation. The commands below describe v0.3.0. Connect a remote MCP client to `https://mcp.openpremise.com/mcp`. Call `list_profiles` to see the supported inputs. For guided setup, give your agent `skills/assure/SKILL.md`.
 
 For a local checkout, run these commands from the repository root with Python 3.14 and Git installed. The client reads files locally and sends the selected evidence to the hosted API.
 
@@ -63,7 +63,7 @@ python3.14 -I -B assure-mcp.pyz status --repo .
 claude mcp add assure -- python3.14 -I -B "$PWD/assure-mcp.pyz" --repo "$PWD"
 ```
 
-Keyless checks are available. To use a paid account, run `python3 assure-mcp.pyz login` with Python 3.14. [MCP setup](docs/MCP.md) explains permissions, limits and the inputs each check sends.
+Start without a key. To use account credit, run `python3.14 -I -B assure-mcp.pyz login`. [MCP setup](docs/MCP.md) explains permissions, limits and the inputs each check sends.
 
 For a local application check before committing, run `python3.14 -I -B assure-mcp.pyz check --diff HEAD`. If you automate this in `.git/hooks/pre-commit`, preserve any existing checks and review which files will be sent.
 
@@ -77,7 +77,7 @@ For a local application check before committing, run `python3.14 -I -B assure-mc
 | MySQL (8.0 and 8.4) | `mysql-declared-model` | Connection settings and declarations in `raw/submission.json` |
 | HTTP endpoints | `http-observed-baseline` | Captured response headers, TLS and security headers offline with scope binding |
 | Post-Quantum Cryptography (11 packs) | `pqc-all-boundaries` | Quantum-resistant key exchange, signatures, cipher suites and migration readiness |
-| Custom `requirements.md` (Hosted Pro) | `formalise: auto` | Checks unresolved requirements separately with a Pro key. Fresh checks may incur usage charges. |
+| Custom `requirements.md` | `formalise: auto` | Requests additional analysis for unresolved requirements when available. New analysis can incur charges. Set `formalise: false` to opt out. |
 
 ## Application and database exit codes
 
@@ -92,7 +92,7 @@ A `fails` reading on a read machine is red whatever `fail-on` says. A status you
 
 ## Documentation
 
-- [Full Technical Reference](docs/REFERENCE.md) — all inputs, outputs, privacy and withholding guarantees, free modes, per-profile file caps, and job-log format contracts
+- [Full Technical Reference](docs/REFERENCE.md) — all inputs, outputs, privacy and withholding guarantees, modes without charges, per-profile file caps, and job-log format contracts
 - Guides: [Quickstart](docs/QUICKSTART-ACTION.md), [One-page first run](docs/FIRST-RUN-ACTION.md), [MCP setup](docs/MCP.md), [First evaluation](docs/BETA-TESTER-BRIEF.md)
 - Reference pages: [Reading verdicts](docs/VERDICTS.md), [Scope and claims](docs/SCOPE.md), [Data and privacy](docs/DATA.md), [Known issues](docs/KNOWN-ISSUES.md)
 - Website and API: `https://openpremise.com` (`https://api.openpremise.com`)

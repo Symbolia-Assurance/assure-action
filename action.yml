@@ -1,4 +1,4 @@
-# Assure release: 0.3.0
+# Assure release: 0.3.1
 # Assure: continuous per-commit assurance (`on: [push, pull_request]` with `concurrency: { group: assure-${{ github.ref }},
 # cancel-in-progress: true }`). Collects facts in the customer's runner, sends them to the hosted Assure API over TLS,
 # posts a native Check Run per commit SHA and upserts one sticky PR summary comment (`<!-- openpremise-assure-summary -->`),
@@ -15,7 +15,7 @@ inputs:
     required: false
     default: api
   api-key:
-    description: Your Assure API key, from a secret such as secrets.ASSURE_API_KEY (or the ASSURE_API_KEY environment variable). Leave it empty when the job has id-token write permission; the Action then signs in with the workflow's GitHub identity. On Pro accounts with requirements.md, the Action runs continuous shadow formalisation automatically from your unified prepaid balance (no separate formalisation budget to configure); unchanged commits hit cache at $0.00, low credit pauses formalisation cleanly with a billing link, and free accounts succeed with no error.
+    description: Optional Assure API key from secrets.ASSURE_API_KEY or the ASSURE_API_KEY environment variable. Leave empty to use GitHub OIDC with id-token write permission. Automatic interpretation of requirements.md can use prepaid credit. Review the reported charge and cache status.
     required: false
     default: ''
   api-url:
@@ -87,7 +87,7 @@ inputs:
     required: false
     default: pipe
   report:
-    description: The plain-language report of the check's claim tree, on by default in api mode (your account's plan must include it). It sends the verdict record, never your files, through OpenRouter to a model, asking for zero data retention, and the job summary and the pull request comment carry the report or the reason it was withheld. Set report to false to turn it off; local mode never asks for one. When the report cannot be written (your report balance or allowance is spent, no zero-retention endpoint can take the request, or the written text fails the deterministic fact check), the job summary keeps the deterministic verdict. The verdict, its file and the exit code never change.
+    description: The plain-language report of the check's claim tree, on by default in api mode when available. It sends the verdict record, never your files, through OpenRouter to a model, asking for zero data retention, and the job summary and the pull request comment carry the report or the reason it was withheld. Set report to false to turn it off; local mode never asks for one. When the report cannot be written (your report balance or allowance is spent, no zero-retention endpoint can take the request, or the written text fails the deterministic fact check), the job summary keeps the deterministic verdict. The verdict, its file and the exit code never change.
     required: false
     default: ''
   allow-overage:
@@ -103,11 +103,11 @@ inputs:
     required: false
     default: ''
   formalise:
-    description: "In API mode, auto requests Hosted Pro shadow formalisation for unresolved uploaded requirements. Set false to opt out or cold-start to discover requirements from tests in the screened check bundle."
+    description: "In API mode, auto requests an interpretation for unresolved uploaded requirements. Set false to opt out or cold-start to discover requirements from tests in the screened check bundle."
     default: 'auto'
     required: false
   compile-requirements:
-    description: true (the default) lets the server send each requirements line it cannot match exactly, and only those lines, to Claude Haiku, which proposes the profile's statements the line asks for; the server then checks the proposal and decides the line itself, and the job summary says how many lines were read. False keeps every line from Claude Haiku, and the lines are matched exactly. API mode only.
+    description: true (the default) lets the server send each requirements line it cannot match exactly, and only those lines, to a configured model through OpenRouter, which proposes the profile's statements the line asks for; the server then checks the proposal and decides the line itself, and the job summary says how many lines were read. False keeps every line from the model, and the lines are matched exactly. API mode only.
     required: false
     default: 'true'
   send-lock-files:

@@ -9,11 +9,11 @@ BASE is `https://api.openpremise.com`. MCP accepts `ASSURE_API_URL` or `ASSURE_A
 
 Get consent before [local checks](references/agent.md#local-mcp-setup).
 
-Always include the account options for the developer and any coding agent. Start with GitHub Actions OIDC for pull requests and keyless local checks. OIDC pull request checks and openpremise.com use one shared $5.00 GitHub starter credit for the same GitHub account. Optional API access and prepaid credit are available at any time by signing in with GitHub at `https://openpremise.com/billing`.
+In an agent with the v1 `assure` tool, use `/assure` to check a question or the repository requirements. Review the files and get permission before sharing them. Use GitHub Actions OIDC for pull requests. Ask to connect an account only when the keyless limit is reached. Offer a top-up only when credit runs out.
 
-Keyless MCP allows 25 checks per day per source IP address (per /64 network on IPv6). Prepared artifact profiles send locally redacted structural facts. Checkout-based and PQC checks send selected, locally screened source files and required declarations, requirements and dependency files. Review [scope](DATA.md).
+Assure v1 targets 25 free keyless checks per hour per IP. No account is needed. One GitHub owner shares $5 in free credit (50M uncached input tokens) across GitHub Actions and agent checks, including every commit and edits before commit. After that, prepaid use costs $0.10 per million uncached input tokens. Ring-1 cache hits cost $0.00. There are no seat fees. Prepared artifact profiles send locally redacted structural facts. Checkout-based and PQC checks send selected, locally screened source files and required declarations, requirements and dependency files. Review [scope](DATA.md).
 
-Keyless access excludes hosted formalisation jobs, OpenRouter chat and account usage history. Pro and Enterprise can formalise unresolved requirements. Use `formalise: false` to opt out or `formalise: cold-start` to infer requirements from tests.
+Check the permissions and cost before requesting an interpretation of an unresolved requirement. Use `formalise: false` to opt out or `formalise: cold-start` to infer requirements from tests.
 
 ## 1. Detect the stack
 
@@ -74,7 +74,7 @@ Ask nothing else; use GitHub identity (SHA pins: references/running.md).
 
 ## 6. Read the result
 
-Read PR and job summaries. Report counterexamples first. Separate gaps and Pro suggestions from primary results. Match exact paths, owners and guards.
+Read PR and job summaries. Report counterexamples first. Name the assumptions behind each result and flag unresolved requirements. Match exact paths, owners and guards.
 
 Fix setup errors and push again. If Assure cannot read working code, do not rewrite it or silence the job. At most one more question per run. Show one coverage note with every gap, location and reason (references/agent.md). On a yes, send only the approved note to Assure (references/feedback.md) and confirm receipt. On a no, keep it local and continue.
 
@@ -116,7 +116,7 @@ jobs:
 
 First run opens `Assure: proposed intent — review and merge to accept` or summary draft. **Approve and run** in Conversation is human-only. Return PR link, first comment line and local result; stop. Never merge.
 
-For Hosted Pro, use `python3.14 -I -B assure-mcp.pyz login`. Only with permission for the target repo, run `gh secret set ASSURE_API_KEY < "$HOME/.config/openpremise/api_key"`. Review uploads and preserve existing `.git/hooks/pre-commit` checks.
+For optional account access, use `python3.14 -I -B assure-mcp.pyz login`. Only with permission for the target repo, run `gh secret set ASSURE_API_KEY < "$HOME/.config/openpremise/api_key"`. Review uploads and preserve existing `.git/hooks/pre-commit` checks.
 
 ## References
 

@@ -42,9 +42,8 @@ raw/REPOSITORY.json, or its {path: sha256} map), `budget` ({allowance_usd, overa
 allowance, the customer's overage budget and what is spent), `remodel_quote_usd` (the modelled cost of a remodel) and
 `remodel_parts` ([{id, usd}]: the cost per model part, in the order a remodel covers them). A caller that names no
 tier gets no layer 2 and the layer-1 page unchanged; a tier without the formal model (`FORMAL_MODEL_TIERS`) or no
-model gets one line. The free tier's line links `upgrade_url` (the server's Premium payment link with the account's
-`client_reference_id`, serve/api.py `upgrade_for`) when it is a buy.stripe.com link (`render._UPGRADE_URL`, the one
-test the PR comment applies); no link otherwise. The model's pinned digests are compared with this run's as `maintain.recheck` compares them: a
+model gets one line. The JSON can carry a validated payment URL for compatibility. The page never
+renders a payment link here. The model's pinned digests are compared with this run's as `maintain.recheck` compares them: a
 path added, removed or changed counts only when it is inside the model's read set (`_in_read_set`, the checker's
 rule); none is "current", any is "drifted", and no file list for this run or no read set in the model is "unknown"
 (drift is not claimed either way). A drifted model offers the remodel as the API call (`REMODEL_ROUTE`, served since issue #6055), with
@@ -89,9 +88,9 @@ FOOTER = 'Assure'
 # two equal), the remodel call (issue #1228's on-demand recheck route, so the page and the API agree; served since
 # issue #6055, so `route_planned` is false) and the lines a page carries without a model
 FORMAL_MODEL_TIERS = ('usd_20', 'usd_200', 'usage', 'enterprise')
-PRO_LINE = 'Pro tests suggested interpretations separately. When enabled, those results appear in the run report.'
+PRO_LINE = 'The run report includes any separately checked interpretations.'
 REMODEL_ROUTE = 'POST /v1/premium/recheck'
-UPGRADE_LINE = 'This plan does not include the formal model.'      # BILL-STRINGS-1: no plan sold
+UPGRADE_LINE = 'No saved model is available for this check.'      # BILL-STRINGS-1: no plan sold
 NOT_BUILT_LINE = 'Your formal model is being built; it shows here when it is ready.'
 # issue #6391: the profiles the Premium runner builds a model for (serve/premium_runner.py SERVES `profiles`; a test
 # holds the two equal), and the line a paid check of another profile carries without a model
@@ -101,7 +100,6 @@ NOT_OFFERED_LINE = 'No formal model is built for this profile, so none shows her
 # keeps a release account's verdict, not its model, and nothing kept says whether a model was built)
 NOT_HELD_LINE = ('No formal model is held for this check: a model is kept for 30 days after its check, '
                  'and this check is older.')
-UPGRADE_LINK_WORDS = 'Upgrade to Pro'
 MAX_CHANGED = 50
 _BUILT = re.compile(r'\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,9})?)?(?:Z|[+-]\d{2}:\d{2})?)?')
 _BLOB = re.compile(r'https://github\.com/[A-Za-z0-9][A-Za-z0-9_.-]{0,99}/[A-Za-z0-9_][A-Za-z0-9_.-]{0,99}/blob/'
@@ -1075,10 +1073,8 @@ def _model_html(fm):
     control: the planned call with its cost against the remaining budget. Words only; the page never acts."""
     out = ['<section aria-labelledby="s-model">', '<h2 id="s-model">Formal model</h2>']
     if fm.get('state') not in ('current', 'drifted', 'unknown'):
-        link = ' <a href="%s" rel="noopener">%s</a>' % (_e(fm['url']), UPGRADE_LINK_WORDS) \
-            if fm.get('state') == 'upgrade' and isinstance(fm.get('url'), str) \
-            and render._UPGRADE_URL.fullmatch(fm['url']) else ''
-        return out + ['<p class="note">%s%s</p>' % (_e(fm.get('line')), link), '</section>']
+        line = UPGRADE_LINE if fm.get('state') == 'upgrade' else fm.get('line')
+        return out + ['<p class="note">%s</p>' % _e(line), '</section>']
     out.append('<div class="l2 l2-%s">' % _e(fm['state']))
     when = ' on %s' % _e(fm['built_at'][:10]) if fm.get('built_at') else ''
     at = ' from commit %s' % _e(fm['model_commit'][:7]) if fm.get('model_commit') else ''
@@ -1114,13 +1110,13 @@ def _model_html(fm):
         if r.get('quote_usd') is not None:
             out.append('<p>A remodel is modelled at %s.</p>' % _money(r['quote_usd']))
         if r.get('remaining_usd') is not None:
-            out.append('<p>Remaining budget: %s (the plan\'s %s allowance plus your %s overage budget, less %s '
+            out.append('<p>Remaining budget: %s (the %s allowance plus your %s spending limit, less %s '
                        'spent).</p>' % (_money(r['remaining_usd']), _money(r['allowance_usd']),
                                         _money(r['overage_usd']), _money(r['spent_usd'])))
         if r.get('fits') is True:
             out.append('<p>The remodel fits within the remaining budget.</p>')
         elif r.get('fits') is False:
-            out.append('<p>The remodel does not fit the remaining budget.%s Raising the overage budget by %s covers '
+            out.append('<p>The remodel does not fit the remaining budget.%s Raising the spending limit by %s covers '
                        'it.</p>' % (' Not covered within it: %s.' % '; '.join(
                            '%s (%s)' % (_e(u['words']), _money(u['usd'])) for u in r['uncovered'])
                                     if r.get('uncovered') else '', _money(r['extend_usd'])))
@@ -1167,47 +1163,64 @@ def _proposal_state(row):
 _PRO_RULE_PREFIX = re.compile(r'^([A-Za-z][A-Za-z0-9_.-]{0,24})(?:\s*\[[^\]\n]{1,40}\])?\s*:\s*(.*)$')
 
 
+# Shared by the PR and HTML renderers. Never discard a different requirement at the same line.
 def _pro_split_rule(sentence, fallback_id=None):
-    text = _text(sentence) or ''
-    rid = _text(fallback_id) or ''
-    m = _PRO_RULE_PREFIX.match(text)
-    if m:
-        head_id, rest = m.group(1), m.group(2).strip()
+    """Split an optional leading rule ID (`R5:` or `B11 [auth]:`) without duplicating it."""
+    text = str(sentence or '').strip()
+    rid = str(fallback_id).strip() if isinstance(fallback_id, str) and fallback_id.strip() else ''
+    match = _PRO_RULE_PREFIX.match(text)
+    if match:
+        head_id, rest = match.group(1), match.group(2).strip()
         if not rid or rid == head_id:
             return head_id, rest or text
     return rid, text
 
 
-def _pro_norm(text):
-    return ' '.join((_text(text) or '').lower().split())
-
-
-def _pro_same_requirement(goal, row):
-    g_line, r_line = goal.get('line'), row.get('requirement_line')
-    if type(g_line) is not int or type(r_line) is not int or g_line != r_line:
+def _pro_same_requirement(goal, suggestion):
+    """The proposed reading may keep the ID and scope in the sentence. Require the same line and exact words."""
+    line, text = goal.get('line'), goal.get('sentence')
+    source = suggestion.get('requirement_line')
+    if type(line) is not int or type(source) is not int or line <= 0 or source != line:
         return False
-    gid, g_sent = _text(goal.get('id')) or '', _text(goal.get('sentence')) or ''
-    r_id, r_sent = _pro_split_rule(row.get('sentence'), row.get('id'))
-    if gid and r_id and gid != r_id:
+    if not isinstance(text, str) or not text.strip():
         return False
-    return bool(g_sent and _pro_norm(g_sent) == _pro_norm(r_sent))
+    sentence = suggestion.get('sentence')
+    if sentence == text:
+        return True
+    rid, tag = goal.get('id'), goal.get('tag')
+    if not isinstance(rid, str) or not rid:
+        return False
+    if tag is None:
+        return sentence == f'{rid}: {text}'
+    return (isinstance(tag, dict) and set(tag) == {'profile'} and isinstance(tag['profile'], str)
+            and sentence == f"{rid} [{tag['profile']}]: {text}")
 
 
 def _pro_goal_matches(goal, row):
+    """Match a direct check to a proposed interpretation for deduplication without relaxing strict `_pro_same_requirement`."""
     if _pro_same_requirement(goal, row):
         return True
     g_line, r_line = goal.get('line'), row.get('requirement_line')
-    if type(g_line) is int and g_line > 0 and type(r_line) is int and r_line > 0 and g_line == r_line:
-        gid = _text(goal.get('id')) or ''
-        rid, _ = _pro_split_rule(row.get('sentence'), row.get('id'))
-        if not gid or not rid or gid == rid:
-            return True
-    gid = _text(goal.get('id')) or ''
-    rid, r_sent = _pro_split_rule(row.get('sentence'), row.get('id'))
-    if gid and rid and gid == rid:
+    if type(g_line) is int and g_line > 0 and type(r_line) is int and r_line > 0 and g_line != r_line:
+        return False
+    g_text = str(goal.get('sentence') or '').strip()
+    r_text = str(row.get('sentence') or '').strip()
+    if not g_text or not r_text:
+        return False
+    if r_text == g_text:
         return True
-    g_sent = _pro_norm(goal.get('sentence'))
-    return bool(g_sent and g_sent == _pro_norm(r_sent))
+    rid = goal.get('id')
+    if isinstance(rid, str) and rid.strip():
+        rid_clean = rid.strip()
+        if r_text == f'{rid_clean}: {g_text}':
+            return True
+        tag = goal.get('tag')
+        if isinstance(tag, dict) and isinstance(tag.get('profile'), str) and r_text == f"{rid_clean} [{tag['profile']}]: {g_text}":
+            return True
+        r_id, r_body = _pro_split_rule(r_text, row.get('id'))
+        if r_id == rid_clean and r_body == g_text:
+            return True
+    return False
 
 
 def _pro_witness_text(row):
@@ -1259,13 +1272,13 @@ def _pro_witness_text(row):
 
 def _pro_row_html(entry):
     state = entry['state']
-    pill = ('<span class="w w-disproven">disproven &middot; Pro premised</span>'
+    pill = ('<span class="w w-disproven">disproven &middot; under named assumptions</span>'
             if state == 'disproven'
-            else '<span class="w w-holds">holds &middot; Pro premised (A7/A8)</span>')
-    rid = entry.get('id') or 'Pro'
+            else '<span class="w w-holds">holds &middot; under named assumptions</span>')
+    rid = entry.get('id') or 'Requirement'
     line = entry.get('line')
     tag = _e(rid) + (' &middot; requirements.md:%d' % line if type(line) is int and line > 0 else '')
-    title = entry.get('sentence') or 'Suggested Pro check'
+    title = entry.get('sentence') or 'Checked interpretation'
     ev = []
     if state == 'disproven' and entry.get('witness'):
         ev.append('<li><b>Counterexample:</b> %s</li>' % _e(entry['witness']))
@@ -1275,9 +1288,9 @@ def _pro_row_html(entry):
         ev.append('<li><b>Reading:</b> %s</li>' % _e(entry['reading']))
     premises = entry.get('premises') or ()
     if premises:
-        ev.append('<li><b>Named premises (A7/A8):</b> %s</li>' % _e('; '.join(premises)))
+        ev.append('<li><b>Assumptions about intent and observed behavior:</b> %s</li>' % _e('; '.join(premises)))
     else:
-        ev.append('<li><b>Basis:</b> Premised Pro reading (A7/A8 — distinct from unconditional direct theorems).</li>')
+        ev.append('<li><b>Basis:</b> This result assumes the interpretation matches your intent and the observations are complete.</li>')
     opened = ' open' if state == 'disproven' else ''
     return ('<li class="g n-%s"><details%s><summary><div class="row">%s<span class="t">%s</span>'
             '<span class="tag">%s</span></div></summary><ul class="ev">%s</ul></details></li>'
@@ -1299,7 +1312,7 @@ def _merge_pro_view(goals, pro):
     pro_disproven = []
     pro_holds = []
     matched_unresolved = set()
-    extra_unresolved = 0
+    extra_unresolved = []
 
     for row in raw_rows:
         if not isinstance(row, dict):
@@ -1357,7 +1370,11 @@ def _merge_pro_view(goals, pro):
                 or any(_pro_goal_matches(d, row) for d in core_disproven)
                 or any(_pro_goal_matches(ug, row) for ug in core_unresolved)):
             continue
-        extra_unresolved += 1
+        extra_unresolved.append({
+            'id': rid or 'Requirement', 'line': req_line, 'sentence': sent or 'Proposed interpretation',
+            'state': 'not_established', 'checks': [],
+            'rollup': reading or 'This interpretation has no verified result.',
+        })
 
     n_core_holds = len(core_holds)
     n_core_assumed = len(core_assumed)
@@ -1365,11 +1382,12 @@ def _merge_pro_view(goals, pro):
     n_disproven = len(core_disproven) + len(pro_disproven)
     n_overlap = sum(1 for item in pro_disproven if item.get('paired_core_holds'))
     n_holds = n_core_holds + n_core_assumed + n_pro_holds
-    n_unresolved = (len(core_unresolved) - len(matched_unresolved)) + extra_unresolved
+    n_unresolved = (len(core_unresolved) - len(matched_unresolved)) + len(extra_unresolved)
     n_total = n_disproven + n_holds - n_overlap + n_unresolved
     return {
         'pro_disproven': pro_disproven,
         'pro_holds': pro_holds,
+        'extra_unresolved': extra_unresolved,
         'matched_unresolved_ids': {id(core_unresolved[i]) for i in matched_unresolved},
         'n_disproven': n_disproven,
         'n_holds': n_holds,
@@ -1403,7 +1421,7 @@ def _overview(t, by_id, pro, merged=None):
     h = t.get('header') or {}
     counts = _counts(goals or other) if goals or other else t.get('counts') or _counts([])
     noun = 'requirement' if goals else 'check'
-    has_pro_decided = bool(merged and (merged['pro_disproven'] or merged['pro_holds']))
+    has_pro_decided = bool(merged)
     eff_disproven = merged['n_disproven'] if has_pro_decided else counts['disproven']
     eff_holds = merged['n_holds'] if has_pro_decided else counts['holds']
     eff_total = merged['n_total'] if has_pro_decided else counts['checks']
@@ -1418,19 +1436,23 @@ def _overview(t, by_id, pro, merged=None):
            % ' &middot; '.join(_e(v) for v in context if v), '<h1>%s</h1>' % _e(title)]
     if has_pro_decided:
         hold_word = '1 holds' if eff_holds == 1 else '%d hold' % eff_holds
-        parts = []
-        if eff_disproven:
-            parts.append('%d disproven' % eff_disproven)
+        parts = ['%d disproven' % eff_disproven]
         detail = []
         if merged['n_core_holds']:
             detail.append('%d direct' % merged['n_core_holds'])
         if merged['n_core_assumed']:
             detail.append('%d assumed' % merged['n_core_assumed'])
         if merged['n_pro_holds']:
-            detail.append('%d Pro premised under A7/A8' % merged['n_pro_holds'])
+            detail.append('%d under stated assumptions' % merged['n_pro_holds'])
         parts.append('%s (%s)' % (hold_word, ', '.join(detail)) if detail else hold_word)
         parts.append('%d not established' % merged['n_unresolved'])
         out.append('<p class="sum">%s</p>' % ' &middot; '.join(parts))
+    elif goals:
+        assumed = sum(bool(g.get('assumed_grades')) for g in goals)
+        holds = sum(g.get('state') == 'holds' and not g.get('assumed_grades') for g in goals) + assumed
+        pending = sum(g.get('state') == 'not_established' and not g.get('assumed_grades') for g in goals)
+        out.append('<p class="sum">%d disproven &middot; %d hold &middot; %d not established</p>'
+                   % (eff_disproven, holds, pending))
     if t.get('no_reading'):
         out.append('<p class="callout">%s</p>' % _e(t['no_reading']))
     if h.get('machines_refused'):
@@ -1471,13 +1493,10 @@ def _overview(t, by_id, pro, merged=None):
                        % _plural(pending, noun + ' is', noun + 's are'))
     proposed = proposed_results(pro)
     if proposed:
-        line, conflicts = proposed
-        out.append('<p class="%s"><strong>Pro &middot; Suggested checks</strong><br>%s</p>'
-                   % ('callout' if conflicts else 'note', _e(line)))
-        out.append('<details class="group"><summary>Compare interpretations with your requirements</summary>'
+        out.append('<details class="group"><summary>Inspect interpretations and their assumptions</summary>'
                    '<p>Each result below applies only to the suggested interpretation.</p><ul class="tree">')
         for row in sorted(pro['requirements'], key=lambda r: _proposal_state(r) != 'Contradicted'):
-            reading = _text(row.get('reading')) or 'No interpretation was established.'
+            reading = _text(row.get('reading')) or 'No further explanation was provided.'
             out.append('<li><details><summary><b>%s</b> &middot; %s</summary><p>%s</p></details></li>'
                        % (_proposal_state(row), _e(_text(row.get('sentence'))), _e(reading)))
         out.append('</ul></details>')
@@ -1508,7 +1527,7 @@ def render_html(tree, *, pro=None):
     pro_disproven = merged['pro_disproven'] if merged else []
     pro_holds = merged['pro_holds'] if merged else []
     groups = [('disproven', 'Contradicted by the code'), ('holds', 'Supported'),
-              ('pro_holds', 'Supported under named premises (Pro · A7/A8)'),
+              ('pro_holds', 'Supported under named assumptions'),
               ('assumed', 'Depends on named assumptions'), ('not_established', 'Unresolved')]
     for state, label in groups:
         if state == 'pro_holds':
@@ -1521,6 +1540,8 @@ def render_html(tree, *, pro=None):
         group = [g for g in goals
                  if ('assumed' if g.get('assumed_grades') else g['state']) == state
                  and not (state == 'not_established' and id(g) in matched_ids)]
+        if merged and state == 'not_established':
+            group.extend(merged['extra_unresolved'])
         extra_html = [_pro_row_html(item) for item in pro_disproven] if state == 'disproven' else []
         total_in_group = len(group) + len(extra_html)
         if not total_in_group:
@@ -1570,7 +1591,7 @@ def render_html(tree, *, pro=None):
     out += ['<section aria-labelledby="s-read"><details class="group">',
             '<summary id="s-read">What Assure read</summary>',
             '<p class="lede">%s</p>' % _e(LEDE_ROWS if t.get('note') == GOALS_FROM_ROWS else LEDE) if goals else '',
-            '<b>All checks</b>', '<p class="sum">%s</p>' % _sum(counts), '<dl class="facts">']
+            '<b>Underlying checks before combining requirements</b>', '<p class="sum">%s</p>' % _sum(counts), '<dl class="facts">']
     out += ['<dt>%s</dt><dd>%s</dd>' % (_e(k), _e(v)) for k, v in facts if v]
     out += ['</dl>', '<p class="note">%s</p>' % _e(h.get('read')) if h.get('read') else '', '</details></section>',
             '<footer>%s</footer>' % _e(FOOTER), '</main>', '</body>', '</html>', '']

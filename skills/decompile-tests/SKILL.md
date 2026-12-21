@@ -29,7 +29,7 @@ Write one clear Markdown bullet per functional claim in repository-root `require
 ```text
 - Every protected route requires a valid session or bearer token before handler execution.
 - Stored records are keyed by account identifier and never scan across tenant directories.
-- Requests above the plan upload ceiling are rejected before body reads complete.
+- Requests above the upload limit are rejected before body reads complete.
 ```
 
 ## 4. Validate locally with `assure-mcp`

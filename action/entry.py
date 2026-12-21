@@ -338,20 +338,22 @@ KEEP_ENV = ('PATH', 'LANG', 'LC_ALL', 'LC_CTYPE', 'TMPDIR', 'TZ', 'SYSTEMROOT', 
 
 
 
+def _credit_notice(envelope):
+    """Show one account action only at the limit. Leave the server envelope intact."""
+    header = render.credit_header(envelope)
+    if header == render.PR_HEADER_KEYLESS:
+        return 'Keyless limit reached. [Use GitHub sign-in](https://openpremise.com/docs#github-action).\n\n'
+    if header in (render.PR_HEADER_CREDIT, render.PR_HEADER_BALANCE):
+        return 'Insufficient credit. [Review your balance](https://openpremise.com/billing).\n\n'
+    return ''
+
+
 def subset_line(subset, tier):
     """The plan's app subset (the Director, 19 Oct 2026): what was collected, of how much, and what the plan reads."""
     mib = bundle.MIB
     tier = tier if tier in bundle.PLAN_INPUT_BYTES else 'free'
-    s = 'Collected your app (%.1f MiB of %.1f MiB). Your %s plan reads up to %d MiB' % (
-        subset['sent_bytes'] / mib, subset['whole_bytes'] / mib, bundle.PLAN_NAMES[tier],
-        bundle.plan_input_bytes(tier) // mib)
-    nxt = bundle.plan_next(tier)
-    if nxt is not None:
-        return s + '; %s reads your whole repository up to %d MiB.' % (bundle.PLAN_NAMES[nxt],
-                                                                      bundle.plan_input_bytes(nxt) // mib)
-    if tier not in bundle.PLAN_TOP:
-        return s + '; beyond %d MiB, talk to us about Enterprise.' % (bundle.plan_input_bytes(tier) // mib)
-    return s + '.'
+    return ('Collected %.1f MiB of %.1f MiB. This check accepts up to %d MiB.' % (
+        subset['sent_bytes'] / mib, subset['whole_bytes'] / mib, bundle.plan_input_bytes(tier) // mib))
 
 
 def with_lead(body, line):
@@ -368,17 +370,14 @@ def with_lead(body, line):
 
 
 def with_plan_line(refusal, plan):
-    """The per-plan input limits (the Director, 19 Oct 2026): an `oversize_input` on the whole upload (`measure:
-    total`) that the server did not already word for the plan carries the plan's sentence (`bundle.plan_sentence`):
-    the plan and its limit, app_roots (not for a declared factory, `factory` in the detail, issue #4748), and the plan
-    that reads more. Anything else, or no published plan, unchanged."""
+    """Report the upload limit and, when applicable, how to narrow the upload."""
     if (refusal.outcome != 'oversize_input' or refusal.detail.get('measure') != 'total' or 'plan' in refusal.detail
             or not isinstance(plan, dict) or not isinstance(plan.get('tier'), str)):
         return refusal
-    sentence = bundle.plan_sentence(plan['tier'], declaration_draft.CHECKOUT_PATH)
-    if refusal.detail.get('factory'):
-        # issue #4748: app_roots narrows nothing for a declared factory (`repository_manifest.bound_of`)
-        sentence = sentence.replace(': ' + bundle.APP_ROOTS_STEP % declaration_draft.CHECKOUT_PATH, '', 1)
+    sentence = 'This check accepts up to %d MiB.' % (bundle.plan_input_bytes(plan['tier']) // bundle.MIB)
+    if not refusal.detail.get('factory'):
+        step = bundle.APP_ROOTS_STEP % declaration_draft.CHECKOUT_PATH
+        sentence += ' ' + step[:1].upper() + step[1:]
     return Refusal(refusal.outcome, '%s; %s' % (refusal.reason, sentence), **dict(refusal.detail, plan=plan['tier']))
 
 def _cmd_data(value, cap=300):
@@ -852,15 +851,15 @@ def _suggestion_charge(doc):
 def _suggestion_cost(state):
     charge = _suggestion_charge(state)
     if charge is None:
-        return 'Cost of Pro suggestions unavailable'
+        return 'Interpretation cost unavailable'
     if not charge:
-        return ('Reused Pro suggestions at no extra cost' if state.get('cached') is True
-                else 'No charge for Pro suggestions')
+        return ('Reused interpretations at no extra cost' if state.get('cached') is True
+                else 'No charge for interpretation')
     # The server reports up to ten fractional digits. A small charge must never read as zero.
     if charge < 1e-10:
-        return 'Pro suggestions cost less than $0.0000000001'
+        return 'Interpretations cost less than $0.0000000001'
     amount = f'{charge:.10f}'.rstrip('0').rstrip('.')
-    return 'Pro suggestions cost $' + amount
+    return 'Interpretations cost $' + amount
 
 
 def shadow_formalisation_footer(shadow_state, requirements_file='requirements.md'):
@@ -872,31 +871,21 @@ def shadow_formalisation_footer(shadow_state, requirements_file='requirements.md
     if status == 'ok':
         return '%s · %s' % (render.esc(req_name), _suggestion_cost(shadow_state))
     if status == 'failed':
-        return 'OpenPremise Pro · Continuous formalisation ended with %s.' % shadow_state['outcome']
+        return 'Assure · Requirement interpretation ended with %s.' % shadow_state['outcome']
     if status == 'paused':
-        return 'OpenPremise Pro · Continuous formalisation is paused.'
+        return 'Assure · Requirement interpretation is paused.'
     if status == 'credit_exhausted':
-        return ('OpenPremise Pro · Formalisation paused — top up prepaid credits at %s '
+        return ('Credit exhausted. Add credit at %s '
                 'to resume automatic formalisation against %s.') % (SHADOW_BILLING_URL, req_name)
     return ''
 
 
 _PR_UNCHECKED_COLLAPSE_THRESHOLD = 6
 _PR_MAX_TABLE_ROWS = 30
-_RULE_ID_PREFIX = re.compile(r'^([A-Za-z][A-Za-z0-9_.-]{0,24})(?:\s*\[[^\]\n]{1,40}\])?\s*:\s*(.*)$')
 _CODE_LOC_PREFIX = re.compile(r'^([A-Za-z0-9_./-]{1,120}\.[A-Za-z0-9_]{1,12}(?::[0-9]{1,7})?)(?:\s*[:—-]\s*|\s+)(.+)$')
 
 
-def _split_rule_id_and_text(sentence, fallback_id=None):
-    """Split an optional leading rule ID (`R5:` or `B11 [auth]:`) without duplicating it."""
-    text = str(sentence or '').strip()
-    rid = str(fallback_id).strip() if isinstance(fallback_id, str) and fallback_id.strip() else ''
-    match = _RULE_ID_PREFIX.match(text)
-    if match:
-        head_id, rest = match.group(1), match.group(2).strip()
-        if not rid or rid == head_id:
-            return head_id, rest or text
-    return rid, text
+_split_rule_id_and_text = proof_tree._pro_split_rule
 
 
 def _format_disproven_rule_cell(rid, text, *, req_label=None, line=None, cap=220):
@@ -1002,31 +991,7 @@ def _shadow_grade(row):
     return 'unresolved'
 
 
-def _goal_matches_shadow(goal, row):
-    """Match a core goal to a Pro row for deduplication without relaxing strict `_same_requirement`."""
-    if _same_requirement(goal, row):
-        return True
-    g_line, r_line = goal.get('line'), row.get('requirement_line')
-    if type(g_line) is int and g_line > 0 and type(r_line) is int and r_line > 0 and g_line != r_line:
-        return False
-    g_text = str(goal.get('sentence') or '').strip()
-    r_text = str(row.get('sentence') or '').strip()
-    if not g_text or not r_text:
-        return False
-    if r_text == g_text:
-        return True
-    rid = goal.get('id')
-    if isinstance(rid, str) and rid.strip():
-        rid_clean = rid.strip()
-        if r_text == f'{rid_clean}: {g_text}':
-            return True
-        tag = goal.get('tag')
-        if isinstance(tag, dict) and isinstance(tag.get('profile'), str) and r_text == f"{rid_clean} [{tag['profile']}]: {g_text}":
-            return True
-        r_id, r_body = _split_rule_id_and_text(r_text, row.get('id'))
-        if r_id == rid_clean and r_body == g_text:
-            return True
-    return False
+_goal_matches_shadow = proof_tree._pro_goal_matches
 
 
 def _core_row_grade(goal, rows_by_key, assumed_grades):
@@ -1146,9 +1111,9 @@ def _rev9_cost_label(shadow):
         amount = f'{charge:.10f}'.rstrip('0').rstrip('.')
         return '`$' + amount + '`'
     if status == 'credit_exhausted':
-        return 'Pro paused · [top up](%s)' % SHADOW_BILLING_URL
+        return 'Credit exhausted · [top up](%s)' % SHADOW_BILLING_URL
     if status == 'paused':
-        return 'Pro paused'
+        return 'Interpretation paused'
     return ''
 
 
@@ -1167,9 +1132,7 @@ def _render_rev8_pr_comment(disproven_items, holds_items, n_unresolved, *, tree_
     n_holds = len(holds_items)
     hold_phrase = '1 holds' if n_holds == 1 else '%d hold' % n_holds
 
-    header_parts = []
-    if n_disproven:
-        header_parts.append('**%d disproven**' % n_disproven)
+    header_parts = ['**%d disproven**' % n_disproven]
     header_parts.append(hold_phrase)
     header_parts.append('%d not established' % n_unresolved)
     if tree_url:
@@ -1188,18 +1151,15 @@ def _render_rev8_pr_comment(disproven_items, holds_items, n_unresolved, *, tree_
             out += ['', '*%d more disproven findings in the Proof Tree.*' % (len(disproven_items) - _PR_MAX_TABLE_ROWS)]
         out.append('')
 
-    if shadow is None:
-        out += ['---', '', render.PR_OPENPREMISE_FOOTER]
-    else:
-        sub_parts = []
-        if tree_url:
-            sub_parts.append('[Proof Tree](%s)' % tree_url)
-        cost_part = _rev9_cost_label(shadow)
-        if cost_part:
-            sub_parts.append(cost_part)
-        sha7 = _short_engine_sha(engine_line)
-        sub_parts.append(('[Assure](https://openpremise.com) `%s`' % sha7) if sha7 else '[Assure](https://openpremise.com)')
-        out.append('<sub>' + ' · '.join(sub_parts) + '</sub>')
+    sub_parts = []
+    if tree_url:
+        sub_parts.append('[Proof Tree](%s)' % tree_url)
+    cost = _rev9_cost_label(shadow)
+    if cost:
+        sub_parts.append(cost)
+    sha7 = _short_engine_sha(engine_line)
+    sub_parts.append('Assure `%s`' % sha7 if sha7 else 'Assure')
+    out.append('<sub>' + ' · '.join(sub_parts) + '</sub>')
     for line in extra_footer:
         if line:
             out.append(line)
@@ -1244,7 +1204,7 @@ def _fix_contradictory_headline(body, shadow):
     noun = 'requirement' if disproven == 1 else 'requirements'
     return re.sub(
         r'(?m)^## Assure: no rule broken[^\n]*$',
-        '## Assure · %d Pro %s disproven (review below)' % (disproven, noun),
+        '## Assure · %d %s disproven (review below)' % (disproven, noun),
         body,
         count=1,
     )
@@ -1260,7 +1220,7 @@ def shadow_requirements_markdown(shadow_state, requirements_file='requirements.m
     req_name = str(requirements_file or 'requirements.md').strip() or 'requirements.md'
     proposed = proof_tree.proposed_results(shadow_state)
     status_ok = shadow_state['status'] == 'ok'
-    title = 'Pro suggestions' if status_ok else 'Partial Pro results'
+    title = 'Checked interpretations' if status_ok else 'Partial results'
     lines = ['### %s for `%s`' % (title, render.esc(req_name)), '']
     if proposed:
         lines += [proposed[0], '', 'Each result applies to the suggested interpretation.']
@@ -1438,24 +1398,7 @@ def _timeout_review(doc, text, commit):
                       render.PR_OPENPREMISE_FOOTER, ''])
 
 
-def _same_requirement(goal, suggestion):
-    """Pro may keep the ID and scope in the sentence. Require the same line and exact words."""
-    line, text = goal.get('line'), goal.get('sentence')
-    source = suggestion.get('requirement_line')
-    if type(line) is not int or type(source) is not int or line <= 0 or source != line:
-        return False
-    if not isinstance(text, str) or not text.strip():
-        return False
-    sentence = suggestion.get('sentence')
-    if sentence == text:
-        return True
-    rid, tag = goal.get('id'), goal.get('tag')
-    if not isinstance(rid, str) or not rid:
-        return False
-    if tag is None:
-        return sentence == f'{rid}: {text}'
-    return (isinstance(tag, dict) and set(tag) == {'profile'} and isinstance(tag['profile'], str)
-            and sentence == f"{rid} [{tag['profile']}]: {text}")
+_same_requirement = proof_tree._pro_same_requirement
 
 
 def _review_comment(verdict, tree, bases, shadow, artifacts, plan=(), *, req_label=None, allow_shadow_fallback=False):
@@ -1583,8 +1526,6 @@ def _review_comment(verdict, tree, bases, shadow, artifacts, plan=(), *, req_lab
         for w in render.pr_warning_lines(verdict) or ():
             if isinstance(w, str) and w.strip():
                 notices.append(w.strip())
-        if shadow.get('status') in ('paused', 'credit_exhausted'):
-            pass
         vac = render.vacuous_footer(verdict)
         if vac:
             extra_footer.append(vac)
@@ -1613,8 +1554,7 @@ def post_pr_comment(env, verdict, github, tree=None, tree_bases=(), body=None, l
     Issue #3168: `body` (a `mode: lint` run's LINT_PREFLIGHT) is posted in place of the verdict's comment, under the
     same marker, so the one Assure comment says no check ran. F10: `setup` (`setup_run`) words the broken rules as
     found in your code. readable-report-001: a written `report` record leads the comment under its heading
-    (`render.pr_with_report`), with the trace line naming `verdict_file`. Issue #3219: `plan`
-    (`render.footer_plan_lines`) adds the plan and checks lines to the footer."""
+    (`render.pr_with_report`), with the trace line naming `verdict_file`. Account usage stays in the usage endpoint."""
     if env.get('GITHUB_EVENT_NAME') not in PR_EVENTS:
         return None
     repo, number = str(env.get('GITHUB_REPOSITORY') or '').strip(), _pull_number(env)
@@ -1633,13 +1573,13 @@ def post_pr_comment(env, verdict, github, tree=None, tree_bases=(), body=None, l
                 brief = _review_comment(verdict, tree, tree_bases, shadow, run_artifacts_url(env), plan,
                                         req_label=req_label or REQUIREMENTS_FILE, allow_shadow_fallback=True)
             if brief:
-                body = render.pr_with_report(brief, report, verdict, verdict_file)
+                body = brief  # The job summary retains the full report.
                 shadow = None
     if body is None:
         req_file = render.pr_requirements_file(requirements_named(env), env.get('GITHUB_WORKSPACE'))
         body = render.pr_comment_markdown(verdict, commit=_head_commit(env), repository=repo, tree=tree,
                                           tree_bases=tree_bases, requirements_file=req_file, setup=setup,
-                                          plan=plan, pg_starter=pg_starter)
+                                          plan=(), pg_starter=pg_starter)
         if isinstance(verdict, dict) and verdict.get('requirements'):
             body = _collapse_unchecked_wall(body)
         body = render.pr_with_report(body, report, verdict, verdict_file)
@@ -3159,7 +3099,8 @@ def main(env=None, *, root, argv=None, stdout=None, load_checker=None, pin_path=
         display_doc = doc
         if identity is not None and context.get('stack') in ('python/django', 'python/fastapi'):
             display_doc = dict(doc, detail=dict(doc['detail'], declared_stack=context['stack']))
-        failure = render.failure_markdown(display_doc, reason=not step)
+        failure = render.failure_markdown(dict(display_doc, upgrade=None), reason=not step)
+        failure = _credit_notice(display_doc) + failure
         # issue #6383: a refused run after collection also says what it withheld and why the
         # requirements text was not sent, as the verdict path does; both go before the failure's last line, so the first
         # line stays the reason and the last line stays "Check <id>." or the refusal line
@@ -4117,13 +4058,6 @@ def main(env=None, *, root, argv=None, stdout=None, load_checker=None, pin_path=
     code = verdict['policy']['exit']
     unrenderable = 'api_error' if state['mode'] == 'api' else 'checker_error'
     report_extra = ''
-    usage_doc = None
-    if (state['mode'] == 'api' and state.get('client') is not None
-            and (isinstance(verdict.get('usage'), dict) or isinstance(state.get('plan'), dict))):
-        try:                                           # issue #3219: the plan, read after the check; never the verdict
-            usage_doc = state['client'].usage()
-        except Exception:  # an older server or a fault: no plan line, as before
-            usage_doc = None
     try:                                               # rendered before anything is written: a fault is typed
         raw_summary = summary = render.summary_markdown(verdict)
         when = render.first_checked(verdict)            # serve-035: the first check's time, as the API wrote it
@@ -4143,23 +4077,18 @@ def main(env=None, *, root, argv=None, stdout=None, load_checker=None, pin_path=
         compiled = verdict.get('requirements_compilation')  # issue #2252: the server's sentence on the Haiku reading
         if isinstance(compiled, dict) and isinstance(compiled.get('summary'), str) and compiled['summary']:
             summary += '\n' + render.esc(compiled['summary']) + '\n'
-        plan = render.plan_lines(usage_doc)               # issue #3219: the plan and checks lines
-        if plan:
-            summary += '\n' + '\n\n'.join(plan) + '\n'     # fixed words, a checked id, numbers
-        plan_log = render.plan_log_lines(usage_doc)
-        footer_plan = render.footer_plan_lines(usage_doc)  # the comment footer: on free, the credit line too
         key_line = render.key_expiry_line(getattr(state.get('client'), 'key_expires', None))    # issue #1262
         if key_line is not None and state.get('oidc') is None:   # #6051: a sign-in key (set in oidc_sign_in) renews
             summary += '\n' + render.esc(key_line) + '\n'
         notes = render.annotations(verdict)
-        summary = render.upgrade_markdown(verdict) + summary   # launch 2026-10-12: the server's upgrade line, first
+        summary = _credit_notice(verdict) + summary
     except Exception as e:  # the class name only, never a value
         return failed(Refusal(unrenderable, 'the verdict could not be rendered (%s)' % type(e).__name__))
     observed_draft(verdict)                                     # issue #2934: proposed like the declared draft
     decl_line, decl_md, decl_out = declaration_note(verdict=True)   # serve-102: the draft bounds this verdict
     subset_lead = subset_line(state['subset'], (state.get('plan') or {}).get('tier')) if state.get('subset') else None
-    if subset_lead:                     # the plan's app subset: what was checked, first after the upgrade line
-        up = render.upgrade_markdown(verdict)
+    if subset_lead:
+        up = _credit_notice(verdict)
         rest = summary[len(up):] if up and summary.startswith(up) else summary
         summary = up + '**' + render.esc(subset_lead) + '**\n\n' + rest
     summary += decl_md + state['kept_md']                       # committed values this run read differently, kept
@@ -4173,19 +4102,19 @@ def main(env=None, *, root, argv=None, stdout=None, load_checker=None, pin_path=
             if isinstance(got, dict):
                 both = both_readings_line(verdict, got, intent)
                 head, _, rest = both.partition(' (')
-                up = render.upgrade_markdown(verdict)     # REFUTATION-r3 MEDIUM-3: the upgrade line stays at the top
+                up = _credit_notice(verdict)
                 body = summary[len(up):] if up and summary.startswith(up) else summary
                 summary = up + '**Assure: %s** (%s\n\n' % (head, rest) + body
         except Exception as e:  # the class name only, never a value
             both = None                        # REFUTATION-r4 LOW: the line sits in its section, under its head
             summary = before + declared_markdown(Refusal('checker_error', 'the declared verdict could not be rendered '
                                                          '(%s)' % type(e).__name__), pid, intent, False)
-    try:                                               # the release report (18 Oct 2026): first, under the upgrade line
+    try:
         token = str(env.get('GITHUB_TOKEN') or '').strip()
         github = GitHub(_plain(env, 'GITHUB_API_URL') or None, token) if token else None
         release_md = release_step(env, verdict, state.get('client'), github, say)
         if release_md:
-            up = render.upgrade_markdown(verdict)
+            up = _credit_notice(verdict)
             body = summary[len(up):] if up and summary.startswith(up) else summary
             summary = up + release_md + '\n' + body
     except Exception as e:  # the class name only, never a value; never the verdict, its file or its exit
@@ -4274,7 +4203,7 @@ def main(env=None, *, root, argv=None, stdout=None, load_checker=None, pin_path=
     pr_comment(verdict, tree=tree,
                tree_bases=(DEFAULT_URL,) + ((client.base,) if getattr(client, 'base', None) else ()), lead=subset_lead,
                report=state['report'] if state['report_on'] is True else None, verdict_file=out_path.name,
-               plan=footer_plan, pg_starter=bool(proposal_md), shadow=state.get('shadow'))
+               plan=(), pg_starter=bool(proposal_md), shadow=state.get('shadow'))
     check_run(verdict, summary_text=summary)
     for line in notes:
         say(line)
@@ -4288,8 +4217,6 @@ def main(env=None, *, root, argv=None, stdout=None, load_checker=None, pin_path=
         else:
             say('::warning title=%s::%s' % (_cmd_prop('Assure report'), _cmd_data(
                 render.report_withheld_line(getattr(state['report'], 'reason', None)))))
-    for line in plan_log:                              # issue #3219: one log line naming the plan (free: and the credit)
-        say(_cmd_data(line))
     if lead is not None:                               # serve-035: a stored verdict says so in the log too
         say('Assure: ' + _cmd_data(lead))
     bound = render.scope_notes_line(verdict)          # serve-012: a selected scope's bound, just before the last line
